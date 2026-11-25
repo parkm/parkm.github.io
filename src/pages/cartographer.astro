@@ -1,0 +1,15 @@
+---
+export const title = "Cartographer";
+export const description =
+  "Paint terrain maps for games with erosion, rivers and heightmap export";
+export const icon = Compass;
+export const category = "Tools";
+
+import { Compass } from "lucide-react";
+import Layout from "../layouts/Layout.astro";
+import { Cartographer as CartographerApp } from "../components/Cartographer/Cartographer.tsx";
+---
+
+<Layout title={title} description={description} disableZoom={true}>
+  <CartographerApp client:only="react" />
+</Layout>
