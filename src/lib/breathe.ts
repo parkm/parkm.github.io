@@ -160,22 +160,44 @@ export class RhythmLearner {
 }
 
 /**
- * The breath to pace after `elapsed` seconds of leading from `base`. It starts
- * as the person's own, then slows a little at a time, lengthening the breath
- * out first.
+ * How the paced breath changes over a session: slower with a longer breath
+ * out, slower with even breaths, or kept exactly as the person showed it.
  */
-export function ledBreath(base: Breath, elapsed: number): Breath {
+export type Pacing = "longer-out" | "even" | "own";
+
+/** Seconds over which even pacing moves from the person's split to equal. */
+const SECONDS_TO_EVEN = 120;
+
+/**
+ * The breath to pace after `elapsed` seconds of leading from `base`. It starts
+ * as the person's own, then slows a little at a time.
+ */
+export function ledBreath(
+  base: Breath,
+  elapsed: number,
+  pacing: Pacing = "longer-out",
+): Breath {
+  if (pacing === "own") return base;
+
   const baseTotal = base.in + base.out;
   const baseRate = 60 / baseTotal;
   const slowest = Math.min(
     baseRate,
     Math.max(SLOWEST_RATE, baseRate / MAX_STRETCH),
   );
-  const minutes = Math.max(0, elapsed - SECONDS_BEFORE_SLOWING) / 60;
-  const rate = Math.max(slowest, baseRate - SLOWING_PER_MINUTE * minutes);
-  const extra = 60 / rate - baseTotal;
+  const led = Math.max(0, elapsed - SECONDS_BEFORE_SLOWING);
+  const rate = Math.max(slowest, baseRate - (SLOWING_PER_MINUTE * led) / 60);
+  const total = 60 / rate;
+
+  if (pacing === "even") {
+    const toward = Math.min(1, led / SECONDS_TO_EVEN);
+    const share = base.in / baseTotal;
+    const inShare = share + (0.5 - share) * toward;
+    return { in: total * inShare, out: total * (1 - inShare) };
+  }
 
   // The breath out takes the extra time until it's twice the breath in.
+  const extra = total - baseTotal;
   const outOnly = Math.min(extra, Math.max(0, 2 * base.in - base.out));
   const shared = extra - outOnly;
   return {
