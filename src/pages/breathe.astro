@@ -6,13 +6,13 @@ export const icon = Wind;
 export const category = "Tools";
 
 import ArchivoFont from "../components/ArchivoFont.astro";
-import { Wind } from "lucide-react";
+import { Settings, Wind } from "lucide-react";
 import Layout from "../layouts/Layout.astro";
 ---
 
 <Layout title={title} description={description}>
   <ArchivoFont slot="head" />
-  <main class="breathe" data-mode="idle">
+  <main class="breathe" data-mode="idle" data-visuals="simple">
     <h1 class="title">Breathe</h1>
 
     <div id="stage" class="stage">
@@ -21,7 +21,17 @@ import Layout from "../layouts/Layout.astro";
         <svg class="learned" viewBox="0 0 100 100" aria-hidden="true">
           <circle cx="50" cy="50" r="49.5" pathLength="1"></circle>
         </svg>
-        <div class="orb"></div>
+        <svg class="orb" viewBox="-100 -100 200 200" aria-hidden="true">
+          <defs>
+            <radialGradient id="orb-fill" fx="36%" fy="30%">
+              <stop offset="0%" class="orb-light"></stop>
+              <stop offset="55%" class="orb-body"></stop>
+              <stop offset="100%" class="orb-rim"></stop>
+            </radialGradient>
+          </defs>
+          <circle r="100" fill="url(#orb-fill)"></circle>
+        </svg>
+        <canvas id="glass" class="glass" aria-hidden="true"></canvas>
       </div>
 
       <div class="readout">
@@ -37,9 +47,40 @@ import Layout from "../layouts/Layout.astro";
       <button id="stop" class="button is-off" type="button">Stop</button>
     </div>
 
-    <button id="sound" class="button sound" type="button" aria-pressed="false">
-      Sound
+    <button id="gear" class="gear" type="button" aria-label="Settings">
+      <Settings size={20} aria-hidden="true" />
     </button>
+
+    <dialog id="settings" class="settings" aria-labelledby="settings-title">
+      <form method="dialog">
+        <h2 id="settings-title">Settings</h2>
+
+        <fieldset>
+          <legend>Sound</legend>
+          <label class="row">
+            <span>Breath sound</span>
+            <input id="set-sound" type="checkbox" />
+          </label>
+          <label class="row">
+            <span>Volume</span>
+            <input id="set-volume" type="range" min="5" max="100" step="5" />
+          </label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Display</legend>
+          <label class="row">
+            <span>Enhanced visuals</span>
+            <input id="set-enhanced" type="checkbox" />
+          </label>
+          <p id="enhanced-note" class="note" hidden>
+            Not available in this browser.
+          </p>
+        </fieldset>
+
+        <button class="button" type="submit">Done</button>
+      </form>
+    </dialog>
 
     <details class="about">
       <summary>How this works</summary>
@@ -162,8 +203,7 @@ import Layout from "../layouts/Layout.astro";
     pointer-events: none;
   }
 
-  .ring,
-  .orb {
+  .ring {
     position: absolute;
     inset: 0;
     border-radius: 50%;
@@ -195,13 +235,50 @@ import Layout from "../layouts/Layout.astro";
       opacity 600ms ease-out;
   }
 
+  /* The orb comes in two versions. The plain one is an SVG circle that works
+     everywhere; the enhanced one is drawn on the canvas with WebGL. Both are
+     translucent so the ring shows through at a full breath. */
   .orb {
-    background: radial-gradient(
-      color-mix(in oklch, var(--breathe-accent) 55%, transparent),
-      color-mix(in oklch, var(--breathe-accent) 18%, transparent)
-    );
-    transform: scale(calc(0.4 + var(--breath) * 0.6));
+    position: absolute;
+    inset: 0;
+    overflow: visible;
+    /* How large the orb is against the ring. Set every frame by the script. */
+    transform: scale(var(--orb, 0.4));
     will-change: transform;
+  }
+
+  .orb circle {
+    stroke: var(--breathe-accent);
+    stroke-width: 1.5px;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .orb-light {
+    stop-color: var(--breathe-glow);
+    stop-opacity: 0.85;
+  }
+
+  .orb-body {
+    stop-color: var(--breathe-accent);
+    stop-opacity: 0.55;
+  }
+
+  .orb-rim {
+    stop-color: var(--breathe-accent);
+    stop-opacity: 0.8;
+  }
+
+  /* Larger than the ring, to leave room for the glow round a full breath. */
+  .glass {
+    position: absolute;
+    inset: -20%;
+    width: 140%;
+    height: 140%;
+  }
+
+  .breathe[data-visuals="enhanced"] .orb,
+  .breathe[data-visuals="simple"] .glass {
+    display: none;
   }
 
   .readout {
@@ -247,29 +324,86 @@ import Layout from "../layouts/Layout.astro";
     visibility: hidden;
   }
 
-  .sound {
+  .gear {
     position: absolute;
     top: 0.75rem;
-    right: 1rem;
-  }
-
-  .button {
+    right: 0.75rem;
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
     height: 2.75rem;
-    padding: 0 1.25rem;
-    border-radius: 999px;
-    font-weight: 600;
+    border-radius: 50%;
+    color: var(--breathe-muted);
     cursor: pointer;
-    box-shadow: inset 0 0 0 1px var(--breathe-rule);
-    transition: transform 120ms ease-out;
   }
 
-  .button:active {
-    transform: scale(0.97);
+  .settings {
+    width: min(22rem, calc(100vw - 2rem));
+    margin: auto;
+    padding: 1.5rem;
+    border-radius: 1.25rem;
+    color: var(--breathe-ink);
+    background: var(--breathe-sky);
+    box-shadow: 0 1rem 3rem oklch(0 0 0 / 0.25);
+    accent-color: var(--breathe-accent);
   }
 
-  .button[aria-pressed="true"] {
-    box-shadow: inset 0 0 0 1px var(--breathe-ink);
-    background: var(--breathe-rule);
+  .settings::backdrop {
+    background: oklch(0 0 0 / 0.3);
+  }
+
+  .settings form {
+    display: grid;
+    gap: 1.25rem;
+  }
+
+  .settings h2 {
+    font-stretch: 112%;
+    font-weight: 600;
+  }
+
+  .settings fieldset {
+    display: grid;
+    gap: 0.25rem;
+  }
+
+  .settings legend {
+    margin-bottom: 0.25rem;
+    font-size: 0.8125rem;
+    color: var(--breathe-muted);
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    min-height: 2.75rem;
+    cursor: pointer;
+  }
+
+  .row input[type="checkbox"] {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+
+  .row input[type="range"] {
+    flex: 1;
+    max-width: 11rem;
+  }
+
+  .row:has(input:disabled) {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .note {
+    font-size: 0.8125rem;
+    color: var(--breathe-muted);
+  }
+
+  .settings .button {
+    justify-self: end;
   }
 
   .about {
@@ -294,6 +428,7 @@ import Layout from "../layouts/Layout.astro";
   }
 
   .button:focus-visible,
+  .gear:focus-visible,
   .about summary:focus-visible {
     outline: 2px solid var(--breathe-ink);
     outline-offset: 2px;
@@ -301,6 +436,7 @@ import Layout from "../layouts/Layout.astro";
 
   @media (hover: hover) {
     .button:hover,
+    .gear:hover,
     .about summary:hover {
       background: var(--breathe-rule);
     }
@@ -330,8 +466,7 @@ import Layout from "../layouts/Layout.astro";
     }
 
     .orb {
-      opacity: calc(0.2 + var(--breath) * 0.8);
-      transform: scale(0.85);
+      opacity: calc(0.25 + var(--breath) * 0.75);
     }
 
     .halo::before {
@@ -342,6 +477,7 @@ import Layout from "../layouts/Layout.astro";
 
 <script>
   import { RhythmLearner, ledBreath, type Breath } from "@/lib/breathe";
+  import { createGlass, type Glass } from "@/lib/breatheGlass";
 
   type Mode = "idle" | "follow" | "lead";
 
@@ -349,6 +485,12 @@ import Layout from "../layouts/Layout.astro";
   const GIVE_UP_AFTER = 15;
   const SESSION_SECONDS = 300;
   const STORAGE_KEY = "breathe:rhythm";
+  const SETTINGS_KEY = "breathe:settings";
+  /** How fast the orb chases the breath, and how firmly it settles. */
+  const SPRING = 11;
+  const DAMPING = 0.62;
+  /** The ring's radius as a fraction of half the canvas. */
+  const RING_IN_CANVAS = 1 / 1.4;
 
   const root = document.querySelector<HTMLElement>(".breathe")!;
   const stage = document.querySelector<HTMLElement>("#stage")!;
@@ -356,8 +498,16 @@ import Layout from "../layouts/Layout.astro";
   const hintText = document.querySelector<HTMLElement>("#hint")!;
   const resumeButton = document.querySelector<HTMLButtonElement>("#resume")!;
   const stopButton = document.querySelector<HTMLButtonElement>("#stop")!;
-  const soundButton = document.querySelector<HTMLButtonElement>("#sound")!;
+  const canvas = document.querySelector<HTMLCanvasElement>("#glass")!;
+  const gearButton = document.querySelector<HTMLButtonElement>("#gear")!;
+  const settingsDialog = document.querySelector<HTMLDialogElement>("#settings")!;
+  const soundInput = document.querySelector<HTMLInputElement>("#set-sound")!;
+  const volumeInput = document.querySelector<HTMLInputElement>("#set-volume")!;
+  const enhancedInput =
+    document.querySelector<HTMLInputElement>("#set-enhanced")!;
+  const enhancedNote = document.querySelector<HTMLElement>("#enhanced-note")!;
 
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const touch = matchMedia("(pointer: coarse)").matches;
   const now = () => performance.now() / 1000;
   const ease = (x: number) => 0.5 - 0.5 * Math.cos(Math.PI * x);
@@ -365,8 +515,9 @@ import Layout from "../layouts/Layout.astro";
   let mode: Mode = "idle";
   /** The breath the person is showing or being shown, from 0 to 1. */
   let level = 0;
-  /** What's drawn, which trails `level` slightly to stay smooth. */
+  /** What's drawn: it chases `level` on a spring, so every turn is rounded. */
   let shown = 0;
+  let speed = 0;
   let raf = 0;
   let lastFrame = 0;
   let wakeLock: WakeLockSentinel | null = null;
@@ -379,6 +530,7 @@ import Layout from "../layouts/Layout.astro";
   let pressing = false;
   let pointer: number | null = null;
   let keyHeld = false;
+  let heldKey = "";
   let releasedAt = 0;
 
   // Leading: the app paces from the person's rhythm.
@@ -418,7 +570,7 @@ import Layout from "../layouts/Layout.astro";
   function idleHint() {
     return touch
       ? "Touch and hold as you breathe in. Let go as you breathe out."
-      : "Hold the mouse button or Space as you breathe in. Let go as you breathe out.";
+      : "Hold the mouse button, Space or F as you breathe in. Let go as you breathe out.";
   }
 
   function followHint() {
@@ -566,20 +718,34 @@ import Layout from "../layouts/Layout.astro";
       level *= Math.exp(-dt / 0.8);
     }
 
-    const before = shown;
-    shown += (level - shown) * (1 - Math.exp(-dt / 0.2));
-    root.style.setProperty("--breath", shown.toFixed(4));
-    if (dt > 0) updateSound((shown - before) / dt);
-
-    if (mode === "idle" && shown < 0.002) {
-      cancelAnimationFrame(raf);
-      raf = 0;
+    // A spring: the orb lags a touch and rolls over each turn.
+    for (let i = 0; i < 4; i++) {
+      const pull =
+        SPRING * SPRING * (level - shown) - 2 * DAMPING * SPRING * speed;
+      speed += (pull * dt) / 4;
+      shown += (speed * dt) / 4;
     }
+    const breathShown = Math.min(1, Math.max(0, shown));
+    root.style.setProperty("--breath", breathShown.toFixed(4));
+
+    // Without motion the orb keeps one size and fades with the breath instead.
+    const calm = reducedMotion.matches;
+    const size = calm ? 0.85 : Math.max(0.3, 0.4 + 0.62 * shown);
+    root.style.setProperty("--orb", size.toFixed(4));
+    if (glass && settings.enhanced) {
+      glass.draw(
+        calm ? 0 : t,
+        size * RING_IN_CANVAS,
+        calm ? 0.25 + 0.75 * breathShown : 1,
+      );
+    }
+    updateSound(speed);
   }
 
   function pressStart() {
     if (pressing) return;
     pressing = true;
+    wakeSound();
     follow();
     learner!.inhale(now());
     showLearned();
@@ -589,6 +755,7 @@ import Layout from "../layouts/Layout.astro";
   function pressEnd() {
     if (!pressing) return;
     pressing = false;
+    wakeSound();
     releasedAt = now();
     const breathed = learner?.exhale(releasedAt) ?? true;
     // A brush of the screen while being led: carry on as if it never happened.
@@ -628,22 +795,44 @@ import Layout from "../layouts/Layout.astro";
     );
   }
 
+  /**
+   * Space breathes unless a control has keyboard focus, where it presses that
+   * control as usual. F breathes from anywhere, since no control uses it.
+   */
+  function isBreathKey(e: KeyboardEvent) {
+    if (e.metaKey || e.ctrlKey || e.altKey || settingsDialog.open) return false;
+    return e.code === "KeyF" || (e.code === "Space" && !isForControl(e.target));
+  }
+
   document.addEventListener("keydown", (e) => {
+    if (settingsDialog.open) return;
     if (e.key === "Escape" && mode !== "idle") stop();
-    if (e.code !== "Space" || isForControl(e.target)) return;
+    if (!isBreathKey(e)) return;
     e.preventDefault();
-    if (e.repeat) return;
+    if (e.repeat || heldKey) return;
+    heldKey = e.code;
     keyHeld = true;
     pressStart();
   });
 
   document.addEventListener("keyup", (e) => {
-    if (e.code !== "Space" || !keyHeld) return;
+    if (e.code !== heldKey) return;
+    heldKey = "";
     keyHeld = false;
     if (pointer === null) pressEnd();
   });
 
+  // A control clicked with the mouse or a finger would keep the focus and
+  // swallow the next press of Space, so the focus is handed back.
+  root.addEventListener("click", (e) => {
+    const control = (e.target as Element).closest<HTMLElement>("button, summary");
+    if (e.detail > 0 && control && !settingsDialog.contains(control)) {
+      control.blur();
+    }
+  });
+
   window.addEventListener("blur", () => {
+    heldKey = "";
     keyHeld = false;
     pointer = null;
     pressEnd();
@@ -658,6 +847,88 @@ import Layout from "../layouts/Layout.astro";
 
   stopButton.addEventListener("click", stop);
 
+  // Settings, kept between visits.
+  const settings = { sound: false, volume: 0.5, enhanced: true };
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}");
+    if (typeof saved.sound === "boolean") settings.sound = saved.sound;
+    if (typeof saved.enhanced === "boolean") settings.enhanced = saved.enhanced;
+    if (saved.volume > 0 && saved.volume <= 1) settings.volume = saved.volume;
+  } catch {
+    // Unreadable settings fall back to the defaults.
+  }
+
+  function saveSettings() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch {
+      // Private browsing can refuse storage; the settings still hold this visit.
+    }
+  }
+
+  // The enhanced orb needs WebGL. Without it, or if the browser takes the
+  // graphics context away, the plain orb is shown.
+  let glass: Glass | null = createGlass(canvas, () => {
+    glass = null;
+    showVisuals();
+  });
+
+  function showVisuals() {
+    const enhanced = glass !== null && settings.enhanced;
+    root.dataset.visuals = enhanced ? "enhanced" : "simple";
+    enhancedInput.checked = enhanced;
+    enhancedInput.disabled = glass === null;
+    enhancedNote.hidden = glass !== null;
+    if (enhanced) {
+      const style = getComputedStyle(root);
+      glass!.setColors(
+        style.getPropertyValue("--breathe-accent"),
+        style.getPropertyValue("--breathe-glow"),
+      );
+    }
+  }
+
+  soundInput.checked = settings.sound;
+  volumeInput.value = String(settings.volume * 100);
+  showVisuals();
+
+  let openedByPointer = false;
+  gearButton.addEventListener("click", (e) => {
+    openedByPointer = e.detail > 0;
+    settingsDialog.showModal();
+  });
+  // Closing puts the focus back on the gear, which only helps keyboard users.
+  settingsDialog.addEventListener("close", () => {
+    if (openedByPointer) gearButton.blur();
+  });
+  // A click on the dimmed backdrop lands on the dialog itself.
+  settingsDialog.addEventListener("click", (e) => {
+    if (e.target === settingsDialog) settingsDialog.close();
+  });
+
+  enhancedInput.addEventListener("change", () => {
+    settings.enhanced = enhancedInput.checked;
+    saveSettings();
+    showVisuals();
+  });
+
+  soundInput.addEventListener("change", () => {
+    settings.sound = soundInput.checked;
+    saveSettings();
+    if (settings.sound) wakeSound();
+    else audio?.gain.gain.setTargetAtTime(0, audio.context.currentTime, 0.05);
+  });
+
+  volumeInput.addEventListener("input", () => {
+    settings.volume = Number(volumeInput.value) / 100;
+    saveSettings();
+    // Turning the volume up is a clear enough wish to hear something.
+    if (!settings.sound) {
+      settings.sound = soundInput.checked = true;
+      wakeSound();
+    }
+  });
+
   // Sound: a quiet rush of air that follows the breath, brighter on the way in,
   // so the practice works with eyes closed.
   let audio: {
@@ -665,8 +936,20 @@ import Layout from "../layouts/Layout.astro";
     gain: GainNode;
     filter: BiquadFilterNode;
   } | null = null;
-  let soundOn = false;
   let flow = 0;
+
+  /** Browsers only let sound start from a touch, click or key press. */
+  function wakeSound() {
+    if (!settings.sound) return;
+    if (!audio) {
+      // Lets the sound play on an iPhone with the ringer switched off.
+      const session = (navigator as { audioSession?: { type: string } })
+        .audioSession;
+      if (session) session.type = "playback";
+      audio = createSound();
+    }
+    if (audio.context.state === "suspended") audio.context.resume();
+  }
 
   function createSound() {
     const context = new AudioContext();
@@ -697,29 +980,14 @@ import Layout from "../layouts/Layout.astro";
   }
 
   function updateSound(speed: number) {
-    if (!audio || !soundOn) return;
+    if (!audio || !settings.sound) return;
     flow += (Math.abs(speed) - flow) * 0.03;
+    // Half volume is the level the sound was tuned at.
+    const loudness = Math.min(0.07, flow * 0.2) * settings.volume * 2;
     const at = audio.context.currentTime;
-    audio.gain.gain.setTargetAtTime(Math.min(0.07, flow * 0.2), at, 0.4);
+    audio.gain.gain.setTargetAtTime(loudness, at, 0.4);
     audio.filter.frequency.setTargetAtTime(speed >= 0 ? 620 : 360, at, 0.5);
   }
-
-  soundButton.addEventListener("click", (e) => {
-    soundOn = !soundOn;
-    soundButton.setAttribute("aria-pressed", String(soundOn));
-    if (soundOn) {
-      // Lets the sound play on an iPhone with the ringer switched off.
-      const session = (navigator as { audioSession?: { type: string } })
-        .audioSession;
-      if (session) session.type = "playback";
-      audio ??= createSound();
-      audio.context.resume();
-    } else if (audio) {
-      audio.gain.gain.setTargetAtTime(0, audio.context.currentTime, 0.05);
-    }
-    // After a mouse click, hand the space bar back to breathing.
-    if (e.detail) soundButton.blur();
-  });
 
   setMode("idle");
 
@@ -729,6 +997,6 @@ import Layout from "../layouts/Layout.astro";
     if (mode !== "idle") {
       wakeLock = await navigator.wakeLock?.request("screen").catch(() => null);
     }
-    if (soundOn) audio?.context.resume();
+    if (settings.sound) audio?.context.resume();
   });
 </script>
