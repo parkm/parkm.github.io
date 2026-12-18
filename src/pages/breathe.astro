@@ -1,89 +1,63 @@
 ---
 export const title = "Breathe";
-export const description = "Box breathing exercise with visual guidance";
+export const description =
+  "A breathing practice that learns your own rhythm, then gently slows it";
 export const icon = Wind;
 export const category = "Tools";
 
 import ArchivoFont from "../components/ArchivoFont.astro";
 import { Wind } from "lucide-react";
 import Layout from "../layouts/Layout.astro";
-
-const DURATIONS = [3, 4, 5, 6, 7, 8];
-const DEFAULT_DURATION = 4;
 ---
 
 <Layout title={title} description={description}>
   <ArchivoFont slot="head" />
-  <main class="breathe">
-    <h1 class="title">Box breathing</h1>
+  <main class="breathe" data-mode="idle">
+    <h1 class="title">Breathe</h1>
 
-    <div class="halo">
-    <svg class="box" viewBox="0 0 100 100" aria-hidden="true">
-      <defs>
-        <radialGradient id="lung-fill">
-          <stop
-            offset="0%"
-            style="stop-color: var(--breathe-accent); stop-opacity: 0.55"
-          ></stop>
-          <stop
-            offset="100%"
-            style="stop-color: var(--breathe-accent); stop-opacity: 0.18"
-          ></stop>
-        </radialGradient>
-      </defs>
-      <rect class="frame" x="10" y="10" width="80" height="80" rx="6"></rect>
-      <path
-        id="track"
-        class="track"
-        d="M10 84 V16 Q10 10 16 10 H84 Q90 10 90 16 V84 Q90 90 84 90 H16 Q10 90 10 84"
-      ></path>
-      <rect
-        id="lung"
-        class="lung"
-        x="10"
-        y="10"
-        width="80"
-        height="80"
-        rx="6"
-        fill="url(#lung-fill)"
-        style="transform: scale(0.4)"></rect>
-      <circle id="tracer" class="tracer" cx="10" cy="84" r="2"></circle>
-    </svg>
-    <svg class="trail" viewBox="0 0 100 100" aria-hidden="true">
-      <path
-        id="trail"
-        d="M10 84 V16 Q10 10 16 10 H84 Q90 10 90 16 V84 Q90 90 84 90 H16 Q10 90 10 84"
-      ></path>
-    </svg>
-    </div>
-
-    <div class="readout">
-      <p id="phase" class="phase" aria-live="polite">
-        {DEFAULT_DURATION} seconds each: in, hold, out, hold
-      </p>
-      <p id="count" class="count" aria-hidden="true"></p>
-    </div>
-
-    <button id="toggle" class="toggle" type="button">Start</button>
-
-    <fieldset id="durations" class="durations">
-      <legend>Seconds per side</legend>
-      <div class="options">
-        {
-          DURATIONS.map((seconds) => (
-            <label>
-              <input
-                type="radio"
-                name="duration"
-                value={seconds}
-                checked={seconds === DEFAULT_DURATION}
-              />
-              <span>{seconds}</span>
-            </label>
-          ))
-        }
+    <div id="stage" class="stage">
+      <div class="halo">
+        <div class="ring"></div>
+        <svg class="learned" viewBox="0 0 100 100" aria-hidden="true">
+          <circle cx="50" cy="50" r="49.5" pathLength="1"></circle>
+        </svg>
+        <div class="orb"></div>
       </div>
-    </fieldset>
+
+      <div class="readout">
+        <p id="phase" class="phase" aria-live="polite"></p>
+        <p id="hint" class="hint" aria-live="polite"></p>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="resume" class="button is-off" type="button">
+        Start with my rhythm
+      </button>
+      <button id="stop" class="button is-off" type="button">Stop</button>
+    </div>
+
+    <button id="sound" class="button sound" type="button" aria-pressed="false">
+      Sound
+    </button>
+
+    <details class="about">
+      <summary>How this works</summary>
+      <p>
+        Show your natural breathing for a few breaths. Your rhythm then carries
+        on by itself and eases a little slower, mostly by lengthening the
+        breath out. Slow, easy breathing is what the research supports best.
+        Holding your breath and breathing deeply aren't needed.
+      </p>
+      <p>
+        Keep every breath comfortable, not deep. If you feel dizzy, tingly or
+        short of air, breathe normally and take a break.
+      </p>
+      <p>
+        This is a calming practice, not medical treatment. If you have a heart
+        or lung condition, or get panic attacks, check with a clinician first.
+      </p>
+    </details>
   </main>
 </Layout>
 
@@ -118,24 +92,55 @@ const DEFAULT_DURATION = 4;
     min-height: 100svh;
     background: linear-gradient(var(--breathe-sky), var(--breathe-deep));
     color: var(--breathe-ink);
+    overscroll-behavior: none;
   }
 
   .breathe {
-    --breath: 0.4;
+    /* How full the breath is, from 0 to 1. Set every frame by the script. */
+    --breath: 0;
+    /* How much of the rhythm has been learned, from 0 to 1. */
+    --learned: 0;
     position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
     min-height: 100svh;
-    padding: 2rem 1.25rem;
+    padding: 1.5rem 1.25rem max(1.25rem, env(safe-area-inset-bottom));
     overflow: hidden;
   }
 
-  /* Soft light behind the square that swells with each breath in. */
+  .title {
+    position: relative;
+    font-size: 0.9375rem;
+    font-stretch: 112%;
+    font-weight: 600;
+    color: var(--breathe-muted);
+  }
+
+  /* The whole stage takes the finger, so it must not scroll or select. */
+  .stage {
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    padding: 1.5rem 0;
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Soft light behind the orb that swells with each breath in. */
   .halo {
     position: relative;
     z-index: 0;
+    width: min(62vw, 42svh, 19rem);
+    aspect-ratio: 1;
   }
 
   .halo::before {
@@ -157,276 +162,573 @@ const DEFAULT_DURATION = 4;
     pointer-events: none;
   }
 
-  .title {
-    margin-bottom: 2rem;
-    font-size: 0.9375rem;
-    font-stretch: 112%;
-    font-weight: 600;
-    color: var(--breathe-muted);
+  .ring,
+  .orb {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
   }
 
-  .box {
-    width: min(70vw, 19rem);
-    overflow: visible;
+  .ring {
+    border: 1px solid var(--breathe-rule);
   }
 
-  .frame {
-    fill: none;
-    stroke: var(--breathe-rule);
-    stroke-width: 1px;
-    vector-effect: non-scaling-stroke;
-  }
-
-  .track {
-    fill: none;
-  }
-
-  /* The trail fades out behind the tracer through a conic mask centered on
-     the square, rotated each frame to start at the tracer. */
-  .trail {
+  /* Draws round the ring as the rhythm is learned, and stays while it leads. */
+  .learned {
     position: absolute;
     inset: 0;
     overflow: visible;
-    --tail: 0deg;
-    --fade: 300deg;
-    --mask: conic-gradient(
-      from var(--tail),
-      transparent,
-      transparent calc(360deg - var(--fade)),
-      black 360deg
-    );
-    -webkit-mask-image: var(--mask);
-    mask-image: var(--mask);
+    transform: rotate(-90deg);
   }
 
-  .trail path {
+  .learned circle {
     fill: none;
     stroke: var(--breathe-ink);
-    stroke-width: 0.6;
+    stroke-width: 1.5px;
+    stroke-linecap: round;
+    stroke-dasharray: 1;
+    stroke-dashoffset: calc(1 - var(--learned));
+    vector-effect: non-scaling-stroke;
+    opacity: min(1, var(--learned) * 100);
+    transition:
+      stroke-dashoffset 1200ms ease-in-out,
+      opacity 600ms ease-out;
   }
 
-  .lung {
-    transform-box: fill-box;
-    transform-origin: center;
-  }
-
-  .tracer {
-    fill: var(--breathe-ink);
-  }
-
-  /* Positioned so they paint above the halo's glow. */
-  .readout,
-  .toggle,
-  .durations {
-    position: relative;
+  .orb {
+    background: radial-gradient(
+      color-mix(in oklch, var(--breathe-accent) 55%, transparent),
+      color-mix(in oklch, var(--breathe-accent) 18%, transparent)
+    );
+    transform: scale(calc(0.4 + var(--breath) * 0.6));
+    will-change: transform;
   }
 
   .readout {
+    position: relative;
     display: grid;
     justify-items: center;
     align-content: start;
-    gap: 0.25rem;
-    height: 7.5rem;
+    gap: 0.5rem;
+    min-height: 7.5rem;
     margin-top: 2rem;
     text-align: center;
   }
 
   .phase {
+    min-height: 1.2em;
     font-size: clamp(1.5rem, 4vw, 2rem);
     font-stretch: 112%;
     font-weight: 600;
+    line-height: 1.2;
     letter-spacing: -0.01em;
   }
 
-  .breathe:not(.is-running) .phase {
-    padding-top: 0.5rem;
-    font-size: 1rem;
-    font-stretch: 100%;
-    font-weight: 400;
+  .hint {
+    max-width: 22rem;
+    line-height: 1.45;
     color: var(--breathe-muted);
+    text-wrap: balance;
   }
 
-  .count {
-    font-size: 2.25rem;
-    font-weight: 300;
-    font-variant-numeric: tabular-nums;
-    color: var(--breathe-muted);
+  /* Both buttons share one cell and are only ever hidden, never removed, so
+     nothing moves when the practice changes hands. */
+  .controls {
+    position: relative;
+    display: grid;
+    justify-items: center;
   }
 
-  .toggle {
-    min-width: 8rem;
+  .controls .button {
+    grid-area: 1 / 1;
+  }
+
+  .button.is-off {
+    visibility: hidden;
+  }
+
+  .sound {
+    position: absolute;
+    top: 0.75rem;
+    right: 1rem;
+  }
+
+  .button {
     height: 2.75rem;
-    padding: 0 1.5rem;
+    padding: 0 1.25rem;
     border-radius: 999px;
     font-weight: 600;
-    color: var(--breathe-sky);
-    background: var(--breathe-ink);
+    cursor: pointer;
+    box-shadow: inset 0 0 0 1px var(--breathe-rule);
     transition: transform 120ms ease-out;
   }
 
-  .toggle:active {
+  .button:active {
     transform: scale(0.97);
   }
 
-  .durations {
-    display: grid;
-    justify-items: center;
-    margin-top: 1.75rem;
-    border: 0;
-    transition: opacity 200ms ease-out;
+  .button[aria-pressed="true"] {
+    box-shadow: inset 0 0 0 1px var(--breathe-ink);
+    background: var(--breathe-rule);
   }
 
-  .durations:disabled {
-    opacity: 0.4;
-  }
-
-  legend {
-    margin: 0 auto 0.5rem;
-    font-size: 0.8125rem;
+  .about {
+    position: relative;
+    max-width: 30rem;
+    margin-top: 1.25rem;
+    font-size: 0.875rem;
+    line-height: 1.5;
     color: var(--breathe-muted);
   }
 
-  .options {
-    display: flex;
-    gap: 0.25rem;
-  }
-
-  .options label {
-    position: relative;
-    display: grid;
-    place-items: center;
-    width: 2.75rem;
-    height: 2.75rem;
+  .about summary {
+    width: fit-content;
+    margin: 0 auto;
+    padding: 0.5rem 0.75rem;
     border-radius: 999px;
-    font-variant-numeric: tabular-nums;
     cursor: pointer;
   }
 
-  .options input {
-    position: absolute;
-    inset: 0;
-    opacity: 0;
-    cursor: inherit;
+  .about p {
+    margin-top: 0.75rem;
   }
 
-  .options label:has(input:checked) {
-    box-shadow: inset 0 0 0 1px var(--breathe-ink);
-    font-weight: 600;
-  }
-
-  .toggle:focus-visible,
-  .options label:has(input:focus-visible) {
+  .button:focus-visible,
+  .about summary:focus-visible {
     outline: 2px solid var(--breathe-ink);
     outline-offset: 2px;
   }
 
   @media (hover: hover) {
-    .options label:hover {
+    .button:hover,
+    .about summary:hover {
       background: var(--breathe-rule);
+    }
+  }
+
+  /* Short screens, like a phone on its side: orb and words sit side by side. */
+  @media (max-height: 30rem) and (orientation: landscape) {
+    .stage {
+      flex-direction: row;
+      gap: 2rem;
+      padding: 0.75rem 0;
+    }
+
+    .halo {
+      width: min(40vw, 50svh);
+    }
+
+    .readout {
+      margin-top: 0;
+    }
+  }
+
+  /* Without motion, the breath shows as the orb and light fading in and out. */
+  @media (prefers-reduced-motion: reduce) {
+    .learned circle {
+      transition: none;
+    }
+
+    .orb {
+      opacity: calc(0.2 + var(--breath) * 0.8);
+      transform: scale(0.85);
+    }
+
+    .halo::before {
+      transform: translate(-50%, -50%);
     }
   }
 </style>
 
 <script>
-  const PHASES = ["Breathe in", "Hold", "Breathe out", "Hold"];
-  // The track starts bottom-left and goes up, across, down, back.
+  import { RhythmLearner, ledBreath, type Breath } from "@/lib/breathe";
+
+  type Mode = "idle" | "follow" | "lead";
+
+  /** Seconds without input before an unfinished rhythm is let go. */
+  const GIVE_UP_AFTER = 15;
+  const SESSION_SECONDS = 300;
+  const STORAGE_KEY = "breathe:rhythm";
+
   const root = document.querySelector<HTMLElement>(".breathe")!;
-  const toggle = document.querySelector<HTMLButtonElement>("#toggle")!;
-  const durations = document.querySelector<HTMLFieldSetElement>("#durations")!;
+  const stage = document.querySelector<HTMLElement>("#stage")!;
   const phaseText = document.querySelector<HTMLElement>("#phase")!;
-  const countText = document.querySelector<HTMLElement>("#count")!;
-  const track = document.querySelector<SVGPathElement>("#track")!;
-  const trail = document.querySelector<SVGPathElement>("#trail")!;
-  const trailLayer = trail.ownerSVGElement!;
-  const lung = document.querySelector<SVGRectElement>("#lung")!;
-  const tracer = document.querySelector<SVGCircleElement>("#tracer")!;
+  const hintText = document.querySelector<HTMLElement>("#hint")!;
+  const resumeButton = document.querySelector<HTMLButtonElement>("#resume")!;
+  const stopButton = document.querySelector<HTMLButtonElement>("#stop")!;
+  const soundButton = document.querySelector<HTMLButtonElement>("#sound")!;
 
-  const length = track.getTotalLength();
+  const touch = matchMedia("(pointer: coarse)").matches;
+  const now = () => performance.now() / 1000;
+  const ease = (x: number) => 0.5 - 0.5 * Math.cos(Math.PI * x);
 
-  let seconds = Number(
-    durations.querySelector<HTMLInputElement>("input:checked")!.value,
-  );
-  let startedAt = 0;
+  let mode: Mode = "idle";
+  /** The breath the person is showing or being shown, from 0 to 1. */
+  let level = 0;
+  /** What's drawn, which trails `level` slightly to stay smooth. */
+  let shown = 0;
   let raf = 0;
-  let lastPhase = -1;
+  let lastFrame = 0;
   let wakeLock: WakeLockSentinel | null = null;
 
-  const ease = (x: number) => x * x * (3 - 2 * x);
-  const idleText = () => `${seconds} seconds each: in, hold, out, hold`;
+  // Following: the person leads by holding for each breath in, with a finger,
+  // the mouse or the space bar.
+  let learner: RhythmLearner | null = null;
+  let hasLearned = false;
+  let cameFromLead = false;
+  let pressing = false;
+  let pointer: number | null = null;
+  let keyHeld = false;
+  let releasedAt = 0;
 
-  function drawTrail(point: DOMPoint, along: number, laps: number) {
-    // CSS conic angles start at the top and run clockwise, like the tracer.
-    const angle = (Math.atan2(point.x - 50, 50 - point.y) * 180) / Math.PI;
-    trailLayer.style.setProperty("--tail", `${angle}deg`);
-    // On the first lap, only draw what's been traced so far.
-    trail.style.strokeDasharray =
-      laps < 1 ? `${along * length} ${length}` : "none";
-    trail.style.visibility = laps > 0 ? "visible" : "hidden";
-  }
+  // Leading: the app paces from the person's rhythm.
+  let base = loadRhythm();
+  let breath: Breath | null = null;
+  /** Seconds led from this rhythm, which sets how far it has slowed. */
+  let ledFor = 0;
+  let sessionFor = 0;
+  let lead = { rising: true, start: 0, length: 1, from: 0, to: 1 };
+  /** When the person last took over from the app, to undo it if it was a slip. */
+  let tookOverAt = 0;
 
-  function draw(phase: number, progress: number, laps: number) {
-    const along = (phase + progress) / 4;
-    const point = track.getPointAtLength(along * length);
-    tracer.setAttribute("cx", String(point.x));
-    tracer.setAttribute("cy", String(point.y));
-    drawTrail(point, along, laps);
-
-    const e = ease(progress);
-    const breath = [e, 1, 1 - e, 0][phase];
-    lung.style.transform = `scale(${0.4 + 0.6 * breath})`;
-    root.style.setProperty("--breath", String(breath));
-  }
-
-  function frame(now: number) {
-    raf = requestAnimationFrame(frame);
-    const elapsed = (now - startedAt) / 1000;
-    const phase = Math.floor(elapsed / seconds) % 4;
-    const progress = (elapsed % seconds) / seconds;
-
-    draw(phase, progress, elapsed / (seconds * 4));
-    countText.textContent = String(Math.ceil(seconds - (elapsed % seconds)));
-    if (phase !== lastPhase) {
-      phaseText.textContent = PHASES[phase];
-      lastPhase = phase;
+  function loadRhythm(): Breath | null {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
+      const ok = (n: unknown) => typeof n === "number" && n >= 1 && n <= 30;
+      return ok(saved?.in) && ok(saved?.out)
+        ? { in: saved.in, out: saved.out }
+        : null;
+    } catch {
+      return null;
     }
   }
 
-  async function start() {
-    root.classList.add("is-running");
-    toggle.textContent = "Stop";
-    durations.disabled = true;
-    startedAt = performance.now();
-    lastPhase = -1;
-    raf = requestAnimationFrame(frame);
-    wakeLock = await navigator.wakeLock?.request("screen").catch(() => null);
+  function saveRhythm(rhythm: Breath) {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(rhythm));
+    } catch {
+      // Private browsing can refuse storage; the rhythm still works this visit.
+    }
+  }
+
+  function setText(element: HTMLElement, text: string) {
+    if (element.textContent !== text) element.textContent = text;
+  }
+
+  function idleHint() {
+    return touch
+      ? "Touch and hold as you breathe in. Let go as you breathe out."
+      : "Hold the mouse button or Space as you breathe in. Let go as you breathe out.";
+  }
+
+  function followHint() {
+    return learner?.rhythm
+      ? "That's your rhythm. Rest whenever you like and it will carry on."
+      : "Easy and comfortable, not too deep.";
+  }
+
+  function leadHint() {
+    if (sessionFor >= SESSION_SECONDS) {
+      return "That's five minutes. Stop whenever you like.";
+    }
+    if (ledFor < 30) {
+      return "This is your rhythm. Follow along, or hold again any time to lead.";
+    }
+    const slowest = ledBreath(base!, Infinity);
+    const current = breath!.in + breath!.out;
+    return current < slowest.in + slowest.out - 0.05
+      ? "Easing a little slower, mostly on the way out."
+      : "Stay here as long as you like.";
+  }
+
+  async function setMode(next: Mode, hint?: string) {
+    const was = mode;
+    mode = next;
+    root.dataset.mode = next;
+    stopButton.classList.toggle("is-off", next === "idle");
+    resumeButton.classList.toggle("is-off", next !== "idle" || !base);
+    if (next !== "lead") setText(phaseText, "");
+    showLearned();
+    const hints = { idle: idleHint, follow: followHint, lead: leadHint };
+    setText(hintText, hint ?? hints[next]());
+    if (!raf) {
+      lastFrame = now();
+      raf = requestAnimationFrame(frame);
+    }
+
+    if (next !== "idle" && was === "idle") {
+      wakeLock = await navigator.wakeLock?.request("screen").catch(() => null);
+    } else if (next === "idle") {
+      wakeLock?.release();
+      wakeLock = null;
+    }
+  }
+
+  function showLearned() {
+    const learned =
+      mode === "lead" ? 1 : mode === "follow" ? (learner?.progress ?? 0) : 0;
+    root.style.setProperty("--learned", String(learned));
+  }
+
+  function follow() {
+    if (mode === "follow") return;
+    cameFromLead = mode === "lead";
+    tookOverAt = now();
+    // Coming back from being led, a couple of breaths is enough to re-learn.
+    if (cameFromLead || !learner) learner = new RhythmLearner(!hasLearned);
+    setMode("follow");
+  }
+
+  /** Starts pacing, picking up the breath wherever it is right now. */
+  function startLead() {
+    breath = ledBreath(base!, ledFor);
+    const t = now();
+    lead =
+      level > 0.2
+        ? {
+            rising: false,
+            start: t,
+            length: Math.max(1.2, breath.out * level),
+            from: level,
+            to: 0,
+          }
+        : { rising: true, start: t, length: breath.in, from: level, to: 1 };
+    setText(phaseText, lead.rising ? "Breathe in" : "Breathe out");
+    setMode("lead");
+  }
+
+  /** The person stopped leading: carry their rhythm on if there's one to carry. */
+  function handOff() {
+    learner?.interrupt();
+    const learned = learner?.rhythm;
+    if (learned) {
+      base = learned;
+      ledFor = 0;
+      hasLearned = true;
+      saveRhythm(learned);
+    }
+    if (learned || cameFromLead) {
+      if (!cameFromLead) sessionFor = 0;
+      learner = null;
+      startLead();
+    } else {
+      setMode(
+        "idle",
+        "A few more breaths and your rhythm will carry on by itself.",
+      );
+    }
   }
 
   function stop() {
-    cancelAnimationFrame(raf);
-    raf = 0;
-    root.classList.remove("is-running");
-    toggle.textContent = "Start";
-    durations.disabled = false;
-    phaseText.textContent = idleText();
-    countText.textContent = "";
-    draw(0, 0, 0);
-    wakeLock?.release();
-    wakeLock = null;
+    learner = null;
+    pressing = false;
+    setMode("idle");
   }
 
-  toggle.addEventListener("click", () => (raf ? stop() : start()));
+  function frame() {
+    raf = requestAnimationFrame(frame);
+    const t = now();
+    const gap = t - lastFrame;
+    const dt = Math.min(gap, 0.1);
+    lastFrame = t;
 
-  durations.addEventListener("change", (e) => {
-    seconds = Number((e.target as HTMLInputElement).value);
-    phaseText.textContent = idleText();
+    if (mode === "lead") {
+      // Returning from a hidden tab, pick the breath up where it left off.
+      if (gap > 1) lead.start += gap - dt;
+      ledFor += dt;
+      sessionFor += dt;
+      while (t >= lead.start + lead.length) {
+        const start = lead.start + lead.length;
+        if (lead.rising) {
+          lead = { rising: false, start, length: breath!.out, from: 1, to: 0 };
+        } else {
+          breath = ledBreath(base!, ledFor);
+          lead = { rising: true, start, length: breath.in, from: 0, to: 1 };
+        }
+        setText(phaseText, lead.rising ? "Breathe in" : "Breathe out");
+      }
+      const progress = ease((t - lead.start) / lead.length);
+      level = lead.from + (lead.to - lead.from) * progress;
+      setText(hintText, leadHint());
+    } else if (mode === "follow") {
+      // Holding only says in or out, so the orb fills over time and no one is
+      // nudged to breathe deeper to fill it.
+      const toward = pressing ? 1 : 0;
+      level += (toward - level) * (1 - Math.exp(-dt / (pressing ? 1.3 : 1.7)));
+      if (!pressing) {
+        const rhythm = learner?.rhythm ?? (cameFromLead ? breath : null);
+        const waited = t - releasedAt;
+        if (rhythm ? waited > rhythm.out * 1.3 + 0.4 : waited > GIVE_UP_AFTER) {
+          handOff();
+        }
+      }
+    } else if (mode === "idle") {
+      level *= Math.exp(-dt / 0.8);
+    }
+
+    const before = shown;
+    shown += (level - shown) * (1 - Math.exp(-dt / 0.2));
+    root.style.setProperty("--breath", shown.toFixed(4));
+    if (dt > 0) updateSound((shown - before) / dt);
+
+    if (mode === "idle" && shown < 0.002) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  }
+
+  function pressStart() {
+    if (pressing) return;
+    pressing = true;
+    follow();
+    learner!.inhale(now());
+    showLearned();
+    setText(hintText, followHint());
+  }
+
+  function pressEnd() {
+    if (!pressing) return;
+    pressing = false;
+    releasedAt = now();
+    const breathed = learner?.exhale(releasedAt) ?? true;
+    // A brush of the screen while being led: carry on as if it never happened.
+    if (!breathed && cameFromLead && mode === "follow" && !learner?.progress) {
+      lead.start += releasedAt - tookOverAt;
+      learner = null;
+      setText(phaseText, lead.rising ? "Breathe in" : "Breathe out");
+      setMode("lead");
+    }
+  }
+
+  stage.addEventListener("pointerdown", (e) => {
+    if (pointer !== null || (e.pointerType === "mouse" && e.button !== 0)) {
+      return;
+    }
+    e.preventDefault();
+    stage.setPointerCapture(e.pointerId);
+    pointer = e.pointerId;
+    pressStart();
   });
 
-  draw(0, 0, 0);
+  function pointerEnd(e: PointerEvent) {
+    if (e.pointerId !== pointer) return;
+    pointer = null;
+    if (!keyHeld) pressEnd();
+  }
+
+  stage.addEventListener("pointerup", pointerEnd);
+  stage.addEventListener("pointercancel", pointerEnd);
+  stage.addEventListener("contextmenu", (e) => e.preventDefault());
+
+  /** Whether a key press belongs to a control on the page. */
+  function isForControl(target: EventTarget | null) {
+    return (
+      target instanceof Element &&
+      target.closest("button, summary, a, input") !== null
+    );
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && mode !== "idle") stop();
+    if (e.code !== "Space" || isForControl(e.target)) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    keyHeld = true;
+    pressStart();
+  });
+
+  document.addEventListener("keyup", (e) => {
+    if (e.code !== "Space" || !keyHeld) return;
+    keyHeld = false;
+    if (pointer === null) pressEnd();
+  });
+
+  window.addEventListener("blur", () => {
+    keyHeld = false;
+    pointer = null;
+    pressEnd();
+  });
+
+  resumeButton.addEventListener("click", () => {
+    if (!base) return;
+    ledFor = sessionFor = 0;
+    learner = null;
+    startLead();
+  });
+
+  stopButton.addEventListener("click", stop);
+
+  // Sound: a quiet rush of air that follows the breath, brighter on the way in,
+  // so the practice works with eyes closed.
+  let audio: {
+    context: AudioContext;
+    gain: GainNode;
+    filter: BiquadFilterNode;
+  } | null = null;
+  let soundOn = false;
+  let flow = 0;
+
+  function createSound() {
+    const context = new AudioContext();
+    const seconds = 3;
+    const buffer = context.createBuffer(
+      1,
+      context.sampleRate * seconds,
+      context.sampleRate,
+    );
+    const samples = buffer.getChannelData(0);
+    // Brown noise: each sample drifts a little from the last.
+    let last = 0;
+    for (let i = 0; i < samples.length; i++) {
+      last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02;
+      samples[i] = last * 2;
+    }
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+    const filter = context.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.value = 400;
+    const gain = context.createGain();
+    gain.gain.value = 0;
+    source.connect(filter).connect(gain).connect(context.destination);
+    source.start();
+    return { context, gain, filter };
+  }
+
+  function updateSound(speed: number) {
+    if (!audio || !soundOn) return;
+    flow += (Math.abs(speed) - flow) * 0.03;
+    const at = audio.context.currentTime;
+    audio.gain.gain.setTargetAtTime(Math.min(0.07, flow * 0.2), at, 0.4);
+    audio.filter.frequency.setTargetAtTime(speed >= 0 ? 620 : 360, at, 0.5);
+  }
+
+  soundButton.addEventListener("click", (e) => {
+    soundOn = !soundOn;
+    soundButton.setAttribute("aria-pressed", String(soundOn));
+    if (soundOn) {
+      // Lets the sound play on an iPhone with the ringer switched off.
+      const session = (navigator as { audioSession?: { type: string } })
+        .audioSession;
+      if (session) session.type = "playback";
+      audio ??= createSound();
+      audio.context.resume();
+    } else if (audio) {
+      audio.gain.gain.setTargetAtTime(0, audio.context.currentTime, 0.05);
+    }
+    // After a mouse click, hand the space bar back to breathing.
+    if (e.detail) soundButton.blur();
+  });
+
+  setMode("idle");
 
   // The wake lock is dropped when the tab is hidden; take it back on return.
   document.addEventListener("visibilitychange", async () => {
-    if (raf && !document.hidden) {
+    if (document.hidden) return;
+    if (mode !== "idle") {
       wakeLock = await navigator.wakeLock?.request("screen").catch(() => null);
     }
+    if (soundOn) audio?.context.resume();
   });
 </script>
