@@ -4,8 +4,9 @@ export interface Glass {
   /**
    * Draws the orb. `radius` is a fraction of half the canvas, `alpha` fades
    * the whole thing, and `time` in seconds moves the light inside it.
+   * `wobble`, from 0 to 1, lets the edge drift out of round like a bubble.
    */
-  draw(time: number, radius: number, alpha: number): void;
+  draw(time: number, radius: number, alpha: number, wobble?: number): void;
   /** Re-reads the colours, for when the theme changes. */
   setColors(accent: string, light: string): void;
 }
@@ -16,7 +17,7 @@ void main() {
   gl_Position = vec4(position, 0.0, 1.0);
 }`;
 
-// A perfect circle of tinted glass: a crisp edge, a denser rim, a highlight,
+// A circle of tinted glass: a crisp edge, a denser rim, a highlight,
 // and light drifting slowly inside like sun through water.
 const FRAGMENT = `
 #ifdef GL_FRAGMENT_PRECISION_HIGH
@@ -26,7 +27,8 @@ precision mediump float;
 #endif
 
 uniform vec2 size;
-uniform float radius;
+uniform float baseRadius;
+uniform float wobble;
 uniform float time;
 uniform float alpha;
 uniform vec3 accent;
@@ -56,6 +58,13 @@ void main() {
   vec2 p = (gl_FragCoord.xy - 0.5 * size) / unit;
   float d = length(p);
   float pixel = 1.5 / unit;
+  // Slow, uneven lobes drifting round the edge.
+  float angle = atan(p.y, p.x);
+  float lobes = 0.55 * sin(3.0 * angle + time * 1.3)
+    + 0.3 * sin(5.0 * angle - time * 0.9)
+    + 0.15 * sin(2.0 * angle + time * 0.6);
+  // The same few pixels at any size, so a big orb doesn't turn lumpy.
+  float radius = baseRadius + 0.013 * wobble * lobes;
   float inside = 1.0 - smoothstep(radius - pixel, radius + pixel, d);
 
   vec2 q = p / radius;
@@ -130,8 +139,9 @@ export function createGlass(
 
   const uniform = (name: string) => gl.getUniformLocation(program, name);
   const size = uniform("size");
-  const radius = uniform("radius");
+  const radius = uniform("baseRadius");
   const time = uniform("time");
+  const wobble = uniform("wobble");
   const alpha = uniform("alpha");
   const accent = uniform("accent");
   const light = uniform("light");
@@ -144,7 +154,7 @@ export function createGlass(
   });
 
   return {
-    draw(seconds, r, a) {
+    draw(seconds, r, a, w = 0) {
       if (lost) return;
       // Sharp on dense screens, without drawing more than twice the pixels.
       const scale = Math.min(window.devicePixelRatio || 1, 2);
@@ -158,6 +168,7 @@ export function createGlass(
       gl.uniform2f(size, width, height);
       gl.uniform1f(radius, r);
       gl.uniform1f(time, seconds);
+      gl.uniform1f(wobble, w);
       gl.uniform1f(alpha, a);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     },

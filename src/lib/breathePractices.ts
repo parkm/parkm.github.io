@@ -16,11 +16,11 @@ export const PRACTICES: Practice[] = [
     id: "slow",
     name: "Slow breathing",
     goodFor: "Good for settling down, any time.",
-    how: "Follows your own rhythm, then eases it slower with a longer breath out.",
+    how: "Works toward four seconds in and six out, led by you or carried on from your own rhythm.",
     research: [
       "Breathing slowly, at around six breaths a minute, is the best-studied breathing practice. A review of 223 studies found it strengthens the body's calming response, measured through heart rate, during and after practice. Across 12 trials with 785 adults, breathing practices gave a small to medium drop in stress.",
-      "Starting from your own pace and slowing gradually is how clinical breathing programmes do it. Telling people to breathe easily and not too deeply halved the drop in carbon dioxide that causes dizziness in one trial.",
-      "The evidence has limits. In the largest placebo-controlled trial, slow breathing did no better than breathing paced at a normal rate, and both groups improved. About five minutes is enough, and coming back over several days matters more than one long session.",
+      "Starting from your own pace and slowing gradually is how clinical breathing programmes do it. Telling people to breathe shallowly and naturally halved the drop in carbon dioxide that causes dizziness in one trial.",
+      "The evidence has limits. In the largest placebo-controlled trial, slow breathing did no better than breathing paced at a normal rate, and both groups improved. In a review of 58 studies, sessions shorter than five minutes mostly didn't work, and nearly every practice that worked was repeated over many sessions.",
     ],
     sources: [
       {
@@ -49,9 +49,9 @@ export const PRACTICES: Practice[] = [
     id: "even",
     name: "Even breathing",
     goodFor: "Good for a simple rhythm that's easy to follow.",
-    how: "Follows your own rhythm, then eases it slower with equal breaths in and out.",
+    how: "Works toward five seconds in and five out, led by you or carried on from your own rhythm.",
     research: [
-      "The same slow pace, with the breath in and the breath out the same length. Studies disagree on whether a longer breath out adds anything. One with 64 athletes found a slightly stronger calming response with the longer breath out. Two others found no difference at all.",
+      "The same slow pace, with the breath in and the breath out the same length. Studies disagree on whether a longer breath out adds anything. One with 64 athletes found a slightly stronger calming response with the longer breath out. Another found no difference, and a third found a small edge for equal breaths.",
       "The slow pace seems to matter most, so pick whichever feels easier.",
     ],
     sources: [
@@ -64,7 +64,7 @@ export const PRACTICES: Practice[] = [
         url: "https://pmc.ncbi.nlm.nih.gov/articles/PMC11310264/",
       },
       {
-        label: "Lin 2014, equal breaths at 5.5 a minute",
+        label: "Lin 2014, an edge for equal breaths",
         url: "https://pubmed.ncbi.nlm.nih.gov/24380741/",
       },
     ],

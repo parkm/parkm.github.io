@@ -1,7 +1,7 @@
 ---
 export const title = "Breathe";
 export const description =
-  "A breathing practice that learns your own rhythm, then gently slows it";
+  "A breathing practice you lead yourself, or follow at the studied pace";
 export const icon = Wind;
 export const category = "Tools";
 
@@ -79,6 +79,7 @@ import Layout from "../layouts/Layout.astro";
           <circle r="100" fill="url(#orb-fill)"></circle>
         </svg>
         <canvas id="glass" class="glass" aria-hidden="true"></canvas>
+        <div class="mark"></div>
       </div>
 
       <div class="readout">
@@ -89,8 +90,11 @@ import Layout from "../layouts/Layout.astro";
     </div>
 
     <div class="controls">
-      <button id="resume" class="button is-off" type="button">
-        Start with my rhythm
+      <button id="resume" class="button is-main is-off" type="button">
+        Start
+      </button>
+      <button id="carry" class="button is-main is-off" type="button">
+        Carry on for me
       </button>
       <button id="stop" class="button is-off" type="button">Stop</button>
     </div>
@@ -133,10 +137,14 @@ import Layout from "../layouts/Layout.astro";
     <details class="about">
       <summary>How this works</summary>
       <p>
-        Hold while you breathe in and let go as you breathe out. After a few
-        breaths your rhythm carries on by itself, and you can take it back any
-        time by holding again. About five minutes is enough. Coming back on
-        other days matters more than one long session.
+        Hold while you breathe in and let go as you breathe out. While you
+        lead, nothing moves on without you: the ring marks four seconds in and
+        the dashed circle six seconds out, the timings the studies use, and you
+        work toward them at your own speed. Or press Carry on for me and follow
+        the circle. It starts from the breaths you showed and eases toward the
+        same timings. Hold again any time to take the lead back. Give it at
+        least five minutes. Coming back on other days matters more than one
+        long session.
       </p>
       <p>
         Keep every breath easy, not deep. Dizziness, tingling or feeling short
@@ -278,6 +286,22 @@ import Layout from "../layouts/Layout.astro";
     border: 1px solid var(--breathe-rule);
   }
 
+  /* Where the orb gets to at the end of a breath out. The next breath in
+     begins when the orb meets it. */
+  .mark {
+    position: absolute;
+    inset: 30%;
+    border: 1.5px dashed var(--breathe-ink);
+    border-radius: 50%;
+    opacity: 0;
+    transition: opacity 500ms ease-out;
+    pointer-events: none;
+  }
+
+  .breathe[data-phase="out"] .mark {
+    opacity: 0.55;
+  }
+
   /* Draws round the ring as the rhythm is learned, and stays while it leads. */
   .learned {
     position: absolute;
@@ -394,20 +418,36 @@ import Layout from "../layouts/Layout.astro";
     text-wrap: balance;
   }
 
-  /* Both buttons share one cell and are only ever hidden, never removed, so
-     nothing moves when the practice changes hands. */
+  /* The row keeps its height when it's empty, so nothing above it moves when
+     the buttons change. */
   .controls {
     position: relative;
-    display: grid;
-    justify-items: center;
-  }
-
-  .controls .button {
-    grid-area: 1 / 1;
+    display: flex;
+    justify-content: center;
+    gap: 0.75rem;
+    min-height: 2.75rem;
   }
 
   .button.is-off {
-    visibility: hidden;
+    display: none;
+  }
+
+  .controls .button {
+    height: 2.75rem;
+    padding: 0 1.25rem;
+    border-radius: 999px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  /* The one thing to do next is outlined. Stop is always there but quiet. */
+  .controls .button.is-main {
+    box-shadow: inset 0 0 0 1.5px var(--breathe-ink);
+  }
+
+  .controls .button:not(.is-main) {
+    color: var(--breathe-muted);
+    box-shadow: inset 0 0 0 1px var(--breathe-rule);
   }
 
   .gear {
@@ -613,6 +653,11 @@ import Layout from "../layouts/Layout.astro";
       transition: none;
     }
 
+    /* The orb keeps one size here, so there's nothing for it to meet. */
+    .mark {
+      display: none;
+    }
+
     .orb {
       opacity: calc(0.25 + var(--breath) * 0.75);
     }
@@ -624,22 +669,17 @@ import Layout from "../layouts/Layout.astro";
 </style>
 
 <script>
-  import {
-    RhythmLearner,
-    ledBreath,
-    type Breath,
-    type Pacing,
-  } from "@/lib/breathe";
+  import { Pacer, STUDIED, type Breath, type Pacing } from "@/lib/breathe";
   import { PRACTICES, type PracticeId } from "@/lib/breathePractices";
   import { createGlass, type Glass } from "@/lib/breatheGlass";
 
+  /** Idle, following the person's breath, or leading with it. */
   type Mode = "idle" | "follow" | "lead";
 
-  /** Seconds without input before an unfinished rhythm is let go. */
-  const GIVE_UP_AFTER = 15;
+  /** Seconds a breath led by the person waits for them before the session ends. */
+  const GIVE_UP_AFTER = 30;
   /** Five minutes is what the studies support; under that mostly didn't work. */
   const SESSION_SECONDS = 300;
-  const RHYTHM_KEY = "breathe:rhythm";
   const PACING: Record<PracticeId, Pacing> = {
     slow: "longer-out",
     even: "even",
@@ -649,14 +689,18 @@ import Layout from "../layouts/Layout.astro";
   const SIP_FROM = 0.8;
   /** How far through the whole breath in of a sigh the second breath begins. */
   const SIP_AT = 0.62;
-  /** A typical two-part breath in, in seconds, until the person's own is known. */
-  const SIGH_IN = 3.4;
+  /** A typical sigh, in seconds, until the person's own is known. */
+  const TYPICAL_SIGH: Breath = { in: 3.4, out: 5 };
   /** The three parts of a sigh: two breaths in on top of each other, one out. */
   const SIGH = {
     in: { text: "Breathe in", via: "Through the nose" },
     sip: { text: "A little more", via: "Through the nose" },
     out: { text: "Long breath out", via: "Through the mouth" },
   };
+  /** How far past the ring the orb swells when a hold outlasts the paced breath in. */
+  const OVERFILL = 0.3;
+  /** How far inside the dashed circle the orb sinks when a breath out outlasts it. */
+  const UNDERFILL = 0.14;
   /** No breath in lasts this long, so a hold that does was never let go. */
   const LONGEST_HOLD = 30;
   /** Seconds each reminder stays up once the pace has settled. */
@@ -679,6 +723,7 @@ import Layout from "../layouts/Layout.astro";
   const viaText = document.querySelector<HTMLElement>("#via")!;
   const hintText = document.querySelector<HTMLElement>("#hint")!;
   const resumeButton = document.querySelector<HTMLButtonElement>("#resume")!;
+  const carryButton = document.querySelector<HTMLButtonElement>("#carry")!;
   const stopButton = document.querySelector<HTMLButtonElement>("#stop")!;
   const canvas = document.querySelector<HTMLCanvasElement>("#glass")!;
   const practiceButton =
@@ -706,68 +751,32 @@ import Layout from "../layouts/Layout.astro";
   /** What's drawn: it chases `level` on a spring, so every turn is rounded. */
   let shown = 0;
   let speed = 0;
+  /** How far out of round the orb's edge is, from 0 to 1. */
+  let wobble = 0;
   let raf = 0;
   let lastFrame = 0;
   let wakeLock: WakeLockSentinel | null = null;
 
-  // Following: the person leads by holding for each breath in, with a finger,
-  // the mouse or the space bar.
-  let learner: RhythmLearner | null = null;
-  let hasLearned = false;
-  let cameFromLead = false;
+  // The person shows a breath in by holding, with a finger, the mouse or
+  // the space bar. The pacer keeps the breath going between holds, and by
+  // itself once it knows their rhythm.
+  let pacer: Pacer | null = null;
   let pressing = false;
   /** What is holding the breath in right now: a pointer, a key, or both. */
   const holds = new Set<"pointer" | "key">();
   let pointer: number | null = null;
   let heldKey = "";
-  let pressedAt = 0;
   let releasedAt = 0;
-
-  // Leading: the app paces from the person's rhythm, one part of a breath at
-  // a time.
-  interface Part {
-    /** How full the breath is at the end of this part, from 0 to 1. */
-    to: number;
-    length: number;
-    text: string;
-    /** Which way the air goes, where that's part of the technique. */
-    via: string;
-  }
-  let base: Breath | null = null;
-  let breath: Breath | null = null;
-  let parts: Part[] = [];
-  /** Seconds led from this rhythm, which sets how far it has slowed. */
+  /** The stretch of breath being drawn, and how full it was when it began. */
+  let drawn = { phase: "rest", since: 0, from: 0 };
+  /** What was being drawn when a hold began, to go back to if it was a slip. */
+  let drawnBefore = drawn;
+  /** When the breath was last handed to the pace, to catch a double tap. */
+  let carriedAt = -Infinity;
+  /** Seconds the pace has carried the breath, which picks the hint. */
   let ledFor = 0;
-  /** Seconds since this session began, leading or following. */
+  /** Seconds since this session began. */
   let sessionFor = 0;
-  let lead = { part: 0, start: 0, from: 0, to: 1, length: 1, text: "", via: "" };
-  /** When the person last took over from the app, to undo it if it was a slip. */
-  let tookOverAt = 0;
-
-  /** Each practice keeps its own rhythm; a sigh is nothing like a slow breath. */
-  function rhythmKey() {
-    return practice === "slow" ? RHYTHM_KEY : `${RHYTHM_KEY}:${practice}`;
-  }
-
-  function loadRhythm(): Breath | null {
-    try {
-      const saved = JSON.parse(localStorage.getItem(rhythmKey()) ?? "null");
-      const ok = (n: unknown) => typeof n === "number" && n >= 1 && n <= 30;
-      return ok(saved?.in) && ok(saved?.out)
-        ? { in: saved.in, out: saved.out }
-        : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function saveRhythm(rhythm: Breath) {
-    try {
-      localStorage.setItem(rhythmKey(), JSON.stringify(rhythm));
-    } catch {
-      // Private browsing can refuse storage; the rhythm still works this visit.
-    }
-  }
 
   function setText(element: HTMLElement, text: string) {
     if (element.textContent !== text) element.textContent = text;
@@ -786,23 +795,34 @@ import Layout from "../layouts/Layout.astro";
       : `${hold} as you breathe in. Let go as you breathe out.`;
   }
 
+  /** The studied timings for this practice, if it has any. */
+  const studied = () => STUDIED[PACING[practice]];
+
+  /** Hints while the person leads each breath. */
   function followHint() {
-    if (learner?.rhythm) {
-      return "That's your rhythm. Rest whenever you like and it will carry on.";
+    if (sessionFor >= SESSION_SECONDS) {
+      return "That's five minutes. Stop here or carry on, and come back tomorrow.";
     }
+    const turn = Math.floor(sessionFor / 20) % 3;
     if (practice === "sigh") {
-      return (learner?.progress ?? 0) < 0.5
-        ? "Keep holding for a second, smaller breath in. Then let go."
-        : "Nose in, mouth out, if that's comfortable. Gentle, not forced.";
+      return [
+        "Keep holding for a second, smaller breath in. Then let go.",
+        "Nose in, mouth out, if that's comfortable. Gentle, not forced.",
+        "Nothing moves on without you. Hold again when you're ready.",
+      ][turn];
     }
-    return (learner?.progress ?? 0) < 0.5
-      ? "Easy and comfortable. Not too deep."
-      : "Through your nose if it's comfortable.";
+    const goal = studied()!;
+    return [
+      `The ring is ${goal.in} seconds in. The dashed circle is ${goal.out} seconds out.`,
+      "Take your usual amount of air, just more slowly. Let go early if the ring is too far.",
+      "Nothing moves on without you. Hold again when you're ready.",
+    ][turn];
   }
 
-  function leadHint() {
+  /** Hints while the pace carries the breath. */
+  function leadHint(t: number) {
     if (ledFor < 30) {
-      return "This is your rhythm. Follow along, or hold again any time to lead.";
+      return "Follow the circle. If you lose it, join the next breath, or hold to lead it yourself.";
     }
     if (practice === "sigh") {
       return Math.floor(ledFor / REMINDER_SECONDS) % 2
@@ -810,31 +830,12 @@ import Layout from "../layouts/Layout.astro";
         : "Gentle, not forced.";
     }
     if (sessionFor >= SESSION_SECONDS) {
-      return "That's five minutes, which is plenty. Come back tomorrow.";
+      return "That's five minutes. Stop here or carry on, and come back tomorrow.";
     }
-    const slowest = ledBreath(base!, Infinity, PACING[practice]);
-    const current = breath!.in + breath!.out;
-    if (current < slowest.in + slowest.out - 0.05) {
-      return practice === "even"
-        ? "Easing a little slower and evening out."
-        : "Easing a little slower, mostly on the way out.";
+    if (pacer!.slowing(t)) {
+      return "Easing slower. The circle swings wider until it meets the ring and the dashed circle.";
     }
     return REMINDERS[Math.floor(ledFor / REMINDER_SECONDS) % REMINDERS.length];
-  }
-
-  /** The parts of one paced breath. A sigh has a second sip at the top. */
-  function partsOf(paced: Breath): Part[] {
-    if (practice === "sigh") {
-      return [
-        { to: SIP_FROM, length: paced.in * SIP_AT, ...SIGH.in },
-        { to: 1, length: paced.in * (1 - SIP_AT), ...SIGH.sip },
-        { to: 0, length: paced.out, ...SIGH.out },
-      ];
-    }
-    return [
-      { to: 1, length: paced.in, text: "Breathe in", via: "" },
-      { to: 0, length: paced.out, text: "Breathe out", via: "" },
-    ];
   }
 
   async function setMode(next: Mode, hint?: string) {
@@ -842,11 +843,17 @@ import Layout from "../layouts/Layout.astro";
     mode = next;
     root.dataset.mode = next;
     stopButton.classList.toggle("is-off", next === "idle");
-    resumeButton.classList.toggle("is-off", next !== "idle" || !base);
-    if (next === "idle") setPhase("");
-    showLearned();
-    const hints = { idle: idleHint, follow: followHint, lead: leadHint };
-    setText(hintText, hint ?? hints[next]());
+    carryButton.classList.toggle("is-off", next !== "follow");
+    const goal = studied();
+    // Sighing has no studied timings to start from, so it starts with a hold.
+    resumeButton.classList.toggle("is-off", next !== "idle" || !goal);
+    resumeButton.textContent = `Start at ${goal?.in} in, ${goal?.out} out`;
+    if (next === "lead") ledFor = 0;
+    root.style.setProperty("--learned", next === "lead" ? "1" : "0");
+    if (next === "idle") {
+      setPhase("");
+      setText(hintText, hint ?? idleHint());
+    }
     if (!raf) {
       lastFrame = now();
       raf = requestAnimationFrame(frame);
@@ -860,62 +867,43 @@ import Layout from "../layouts/Layout.astro";
     }
   }
 
-  function showLearned() {
-    const learned =
-      mode === "lead" ? 1 : mode === "follow" ? (learner?.progress ?? 0) : 0;
-    root.style.setProperty("--learned", String(learned));
-  }
-
-  function follow() {
-    if (mode === "follow") return;
-    cameFromLead = mode === "lead";
-    if (mode === "idle") sessionFor = 0;
-    tookOverAt = now();
-    // Coming back from being led, a couple of breaths is enough to re-learn.
-    if (cameFromLead || !learner) learner = new RhythmLearner(!hasLearned);
-    setMode("follow");
-  }
-
-  /** Starts pacing, picking up the breath wherever it is right now. */
-  function startLead() {
-    breath = ledBreath(base!, ledFor, PACING[practice]);
-    parts = partsOf(breath);
-    const start = now();
-    // Mid-breath, finish breathing out first; otherwise begin a breath in.
-    const part = level > 0.2 ? parts.length - 1 : 0;
-    lead = { part, start, from: level, ...parts[part] };
-    if (part) lead.length = Math.max(1.2, lead.length * level);
-    setPhase(lead.text, lead.via);
-    setMode("lead");
-  }
-
-  /** The person stopped leading: carry their rhythm on if there's one to carry. */
-  function handOff() {
-    learner?.interrupt();
-    const learned = learner?.rhythm;
-    if (learned) {
-      base = learned;
-      ledFor = 0;
-      hasLearned = true;
-      saveRhythm(learned);
-    }
-    if (learned || cameFromLead) {
-      learner = null;
-      startLead();
-    } else {
-      setMode(
-        "idle",
-        "A few more breaths and your rhythm will carry on by itself.",
-      );
-    }
+  /** Begins a session, at a pace to carry straight away if one is given. */
+  function start(saved: Breath | null) {
+    pacer = new Pacer(
+      PACING[practice],
+      saved,
+      !saved,
+      practice === "sigh" ? TYPICAL_SIGH : undefined,
+    );
+    ledFor = sessionFor = 0;
+    setMode(saved ? "lead" : "follow");
   }
 
   function stop(hint?: string) {
-    learner = null;
+    pacer = null;
     pressing = false;
     holds.clear();
+    root.dataset.phase = "rest";
     setMode("idle", hint);
   }
+
+  /** How full the breath is `x` of the way through a breath in from `from`. */
+  function fill(from: number, to: number, x: number) {
+    if (practice !== "sigh" || from >= SIP_FROM) {
+      return from + (to - from) * ease(x);
+    }
+    // A sigh stops short, then takes the second breath in on top.
+    return x < SIP_AT
+      ? from + (SIP_FROM - from) * ease(x / SIP_AT)
+      : SIP_FROM + (1 - SIP_FROM) * ease((x - SIP_AT) / (1 - SIP_AT));
+  }
+
+  /**
+   * How much of a breath out is gone `x` of the way through it. Air leaves
+   * quickest at first and tails off, so the end of the breath is a rest and
+   * the turn to the next one isn't hurried.
+   */
+  const emptied = (x: number) => 1 - (1 - x) ** 1.4;
 
   function frame() {
     raf = requestAnimationFrame(frame);
@@ -933,52 +921,79 @@ import Layout from "../layouts/Layout.astro";
       );
     }
 
-    if (mode === "lead") {
+    let beyond = false;
+    if (pacer) {
       // Returning from a hidden tab, pick the breath up where it left off.
-      if (gap > 1) lead.start += gap - dt;
-      ledFor += dt;
-      while (t >= lead.start + lead.length) {
-        let part = lead.part + 1;
-        if (part === parts.length) {
-          breath = ledBreath(base!, ledFor, PACING[practice]);
-          parts = partsOf(breath);
-          part = 0;
-        }
-        lead = {
-          part,
-          start: lead.start + lead.length,
-          from: lead.to,
-          ...parts[part],
-        };
-        setPhase(lead.text, lead.via);
+      if (gap > 1 && !pressing) {
+        pacer.skip(gap - dt);
+        releasedAt += gap - dt;
       }
-      const progress = ease((t - lead.start) / lead.length);
-      level = lead.from + (lead.to - lead.from) * progress;
-      setText(hintText, leadHint());
-    } else if (mode === "follow") {
-      // Holding only says in or out, so the orb fills over time and no one is
-      // nudged to breathe deeper to fill it. A sigh is taught as it happens:
-      // the orb stops short, then asks for the second breath in on top.
-      const sigh = practice === "sigh" && pressing;
-      const sipAfter = SIP_AT * (learner?.rhythm?.in ?? base?.in ?? SIGH_IN);
-      const sipping = sigh && t - pressedAt > sipAfter;
-      if (sipping) setPhase(SIGH.sip.text, SIGH.sip.via);
-      // A hold well past the usual breath in: no need to keep going.
-      const usualIn = learner?.rhythm?.in ?? base?.in ?? 4;
-      if (pressing && t - pressedAt > Math.max(6, usualIn * 2)) {
+      pacer.tick(t);
+
+      // Only the person changes who leads: a hold, or the button.
+      // A hold only takes the lead once it's long enough to be a breath.
+      const carried = pacer.carrying || pacer.brushing(t);
+      const leads = carried ? "lead" : "follow";
+      if (mode !== leads) setMode(leads);
+      if (pacer.carrying) ledFor += dt;
+
+      // While the person leads, the ring and the dashed circle stand for the
+      // studied timings, so they mean the same thing on every breath.
+      const guide = pacer.carrying ? pacer.pace : (studied() ?? pacer.pace);
+      const length = pacer.phase === "in" ? guide.in : guide.out;
+      // A carried breath is drawn on the same scale: it swings only as far
+      // as its length would take it, so it moves at the speed the person's
+      // own breaths did and grows out to the ring as it slows.
+      const goal = studied();
+      const swing = pacer.carrying && goal;
+      const top = swing ? ease(Math.min(1, guide.in / goal.in)) : 1;
+      const bottom = swing
+        ? top * (1 - emptied(Math.min(1, guide.out / goal.out)))
+        : 0;
+
+      // Each stretch of breath starts from wherever the orb is, so a turn
+      // that comes early or late never makes it jump.
+      if (pacer.phase !== drawn.phase || pacer.since !== drawn.since) {
+        drawn = { phase: pacer.phase, since: pacer.since, from: level };
+      }
+      const x = Math.min(1, (t - pacer.since) / length);
+      // A breath the person leads can outlast the guide either way. The orb
+      // keeps going past the ring or the dashed circle, slower and slower,
+      // and its edge loosens so the wait isn't still.
+      const over = Math.max(0, (t - pacer.since) / length - 1);
+      const past = 1 - Math.exp(-over * 1.5);
+      beyond = pacer.phase !== "rest" && over > 0;
+      root.dataset.phase = pacer.phase;
+      if (pacer.phase === "in") {
+        level = fill(drawn.from, top, x) + OVERFILL * past;
+        if (practice !== "sigh") setPhase("Breathe in");
+        else if (x < SIP_AT) setPhase(SIGH.in.text, SIGH.in.via);
+        else setPhase(SIGH.sip.text, SIGH.sip.via);
+      } else if (pacer.phase === "out") {
+        level =
+          drawn.from + (bottom - drawn.from) * emptied(x) - UNDERFILL * past;
+        if (practice === "sigh") setPhase(SIGH.out.text, SIGH.out.via);
+        else setPhase("Breathe out");
+      } else {
+        setPhase("");
+        level *= Math.exp(-dt / 0.8);
+      }
+
+      const held = t - pacer.since;
+      if (pressing && held > LONGEST_HOLD) {
+        releaseAll();
+      } else if (pressing && held > Math.max(6, guide.in * 2)) {
+        // A hold well past the usual breath in: no need to keep going.
         setText(hintText, "Let go whenever you're ready.");
+      } else if (mode === "lead") {
+        setText(hintText, leadHint(t));
+      } else if (!pressing && t - releasedAt > GIVE_UP_AFTER) {
+        // The person was leading and has gone: the session is let go.
+        stop();
+      } else {
+        setText(hintText, followHint());
       }
-      if (pressing && t - pressedAt > LONGEST_HOLD) releaseAll();
-      const toward = !pressing ? 0 : sigh && !sipping ? SIP_FROM : 1;
-      level += (toward - level) * (1 - Math.exp(-dt / (pressing ? 1.3 : 1.7)));
-      if (!pressing) {
-        const rhythm = learner?.rhythm ?? (cameFromLead ? breath : null);
-        const waited = t - releasedAt;
-        if (rhythm ? waited > rhythm.out * 1.3 + 0.4 : waited > GIVE_UP_AFTER) {
-          handOff();
-        }
-      }
-    } else if (mode === "idle") {
+    } else {
       level *= Math.exp(-dt / 0.8);
     }
 
@@ -995,12 +1010,14 @@ import Layout from "../layouts/Layout.astro";
     // Without motion the orb keeps one size and fades with the breath instead.
     const calm = reducedMotion.matches;
     const size = calm ? 0.85 : Math.max(0.3, 0.4 + 0.62 * shown);
+    wobble += ((beyond && !calm ? 1 : 0) - wobble) * (1 - Math.exp(-dt / 0.7));
     root.style.setProperty("--orb", size.toFixed(4));
     if (glass && settings.enhanced) {
       glass.draw(
         calm ? 0 : t,
         size * RING_IN_CANVAS,
         calm ? 0.25 + 0.75 * breathShown : 1,
+        wobble,
       );
     }
     updateSound(speed);
@@ -1009,14 +1026,10 @@ import Layout from "../layouts/Layout.astro";
   function pressStart() {
     if (pressing) return;
     pressing = true;
-    pressedAt = now();
     wakeSound();
-    follow();
-    if (practice === "sigh") setPhase(SIGH.in.text, SIGH.in.via);
-    else setPhase("Breathe in");
-    learner!.inhale(now());
-    showLearned();
-    setText(hintText, followHint());
+    if (!pacer) start(null);
+    drawnBefore = drawn;
+    pacer!.press(now());
   }
 
   function pressEnd() {
@@ -1024,17 +1037,8 @@ import Layout from "../layouts/Layout.astro";
     pressing = false;
     wakeSound();
     releasedAt = now();
-    const breathed = learner?.exhale(releasedAt) ?? true;
-    if (practice === "sigh") setPhase(SIGH.out.text, SIGH.out.via);
-    else setPhase("Breathe out");
-    if (mode === "follow") setText(hintText, followHint());
-    // A brush of the screen while being led: carry on as if it never happened.
-    if (!breathed && cameFromLead && mode === "follow" && !learner?.progress) {
-      lead.start += releasedAt - tookOverAt;
-      learner = null;
-      setPhase(lead.text, lead.via);
-      setMode("lead");
-    }
+    // A brush of the screen is forgotten and the breath carries on.
+    if (pacer && !pacer.release(releasedAt)) drawn = drawnBefore;
   }
 
   // A finger, the mouse and the keyboard can each hold the breath in. The
@@ -1139,14 +1143,23 @@ import Layout from "../layouts/Layout.astro";
   window.addEventListener("blur", releaseAll);
 
   resumeButton.addEventListener("click", () => {
-    if (!base) return;
-    ledFor = sessionFor = 0;
+    const from = studied();
+    if (!from) return;
     level = 0;
-    learner = null;
-    startLead();
+    start(from);
+    pacer!.carry(now());
   });
 
-  stopButton.addEventListener("click", () => stop());
+  carryButton.addEventListener("click", () => {
+    carriedAt = now();
+    pacer?.carry(carriedAt, studied());
+  });
+
+  // Stop slides into the place of the button beside it when that one goes, so
+  // the second tap of a double tap is not taken as a stop.
+  stopButton.addEventListener("click", () => {
+    if (now() - carriedAt > 0.6) stop();
+  });
 
   // Settings, kept between visits.
   const settings = {
@@ -1229,8 +1242,6 @@ import Layout from "../layouts/Layout.astro";
     practicesDialog.querySelector<HTMLInputElement>(
       `input[value="${id}"]`,
     )!.checked = true;
-    base = loadRhythm();
-    ledFor = 0;
     stop();
   }
 
