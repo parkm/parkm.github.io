@@ -8,9 +8,11 @@ interface Props {
 	disableZoom?: boolean;
 	/** Browser UI color. Defaults to following the light/dark theme. */
 	themeColor?: string;
+	/** For pages designed dark only. Ignores the visitor's light/dark setting. */
+	darkOnly?: boolean;
 }
 
-const { title, description, disableZoom = false, themeColor } = Astro.props;
+const { title, description, disableZoom = false, themeColor, darkOnly = false } = Astro.props;
 
 const canonical = new URL(Astro.url.pathname, Astro.site);
 
@@ -20,8 +22,9 @@ const viewportContent = disableZoom
 ---
 
 <!doctype html>
-<html lang="en">
+<html lang="en" class:list={[{ dark: darkOnly }]}>
 	<head>
+		{!darkOnly && (
 		<script is:inline>
 			(() => {
 			const theme = (() => {
@@ -40,6 +43,7 @@ const viewportContent = disableZoom
 			}
 			})();
 		</script>
+		)}
 		<meta charset="UTF-8" />
 		<meta name="description" content={description} />
 		<meta name="viewport" content={viewportContent} />

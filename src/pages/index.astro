@@ -27,7 +27,7 @@ const jobs = sections.map((section, i) => {
 });
 ---
 
-<Layout title={facts.title} description={facts.description} themeColor="#f3f5f2">
+<Layout title={facts.title} description={facts.description} themeColor="#10151a" darkOnly>
   <ArchivoFont slot="head" />
   <script
     is:inline
@@ -84,10 +84,11 @@ const jobs = sections.map((section, i) => {
 
 <style>
   :global(html) {
-    --home-paper: oklch(0.966 0.006 150);
-    --home-ink: oklch(0.21 0.016 160);
-    --home-muted: oklch(0.47 0.014 160);
-    --home-rule: oklch(0.21 0.016 160 / 0.12);
+    --home-paper: oklch(0.19 0.012 240);
+    --home-ink: oklch(0.92 0.008 220);
+    --home-muted: oklch(0.68 0.012 220);
+    --home-rule: oklch(0.92 0.008 220 / 0.12);
+    color-scheme: dark;
     background: var(--home-paper);
     color: var(--home-ink);
     font-family: "Archivo Variable", system-ui, sans-serif;
@@ -95,20 +96,12 @@ const jobs = sections.map((section, i) => {
     -webkit-font-smoothing: antialiased;
   }
 
-  :global(html.dark) {
-    --home-paper: oklch(0.19 0.012 240);
-    --home-ink: oklch(0.92 0.008 220);
-    --home-muted: oklch(0.68 0.012 220);
-    --home-rule: oklch(0.92 0.008 220 / 0.12);
-    color-scheme: dark;
-  }
-
   :global(body) {
     background: var(--home-paper);
     color: var(--home-ink);
   }
 
-  /* Multiply darkens the paper in light mode; screen lightens it in dark mode. */
+  /* Moonlight, screened over the page so it only ever lightens. */
   /* Sized to the large viewport so mobile toolbar show/hide doesn't resize
      (and clear) the canvas mid-scroll. */
   .light {
@@ -119,13 +112,9 @@ const jobs = sections.map((section, i) => {
     width: 100%;
     height: 100lvh;
     pointer-events: none;
-    mix-blend-mode: multiply;
+    mix-blend-mode: screen;
     opacity: 0;
     transition: opacity 1.2s ease-out;
-  }
-
-  :global(html.dark) .light {
-    mix-blend-mode: screen;
   }
 
   .light:global(.is-live) {
@@ -251,12 +240,8 @@ const jobs = sections.map((section, i) => {
     width: auto;
     height: 1.75rem;
     max-width: 100%;
-    filter: brightness(0);
-    opacity: 0.86;
-  }
-
-  :global(html.dark) .job-name :global(.logo) {
     filter: brightness(0) invert(1);
+    opacity: 0.86;
   }
 
   .job-body {

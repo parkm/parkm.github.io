@@ -4,12 +4,6 @@ import { Blocks, File, PartyPopper } from "lucide-react";
 export const CATEGORY_ORDER = ["Tools", "Entertainment", "Other"] as const;
 export type Category = (typeof CATEGORY_ORDER)[number];
 
-export const CATEGORY_HUE: Record<Category, number> = {
-  Tools: 250,
-  Entertainment: 35,
-  Other: 160,
-};
-
 export type SitePage = {
   href: string;
   title: string;

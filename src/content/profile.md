@@ -14,7 +14,7 @@ Canopy makes cloud practice management software used by more than 4,000 accounti
 
 Jan 2024 – Present
 
-I'm on the platform team, working across Canopy's 50+ React applications on build tooling, shared packages, the component library, and standards for how we write code and use LLMs.
+Working across Canopy's 50+ React applications on build tooling, shared packages, the component library, and standards for how we write code and use LLMs.
 
 #### Senior Frontend Engineer
 

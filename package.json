@@ -8,6 +8,7 @@
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
+    "previews": "node scripts/map-previews.mjs",
     "prepare": "husky",
     "lint-staged": "lint-staged",
     "typecheck": "astro check",

@@ -11,6 +11,7 @@ npm run preview    # Preview production build
 npm run lint       # ESLint + TypeScript type checking
 npm run typecheck  # TypeScript type checking only
 npm run eslint     # ESLint only
+npm run previews   # Recapture the /map page previews (build first; needs Chrome)
 ```
 
 Pre-commit hooks run automatically via Husky: Prettier (lint-staged) then full lint.
