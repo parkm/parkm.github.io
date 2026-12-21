@@ -4,17 +4,91 @@ export const description = "Precision clock display";
 export const icon = Clock;
 export const category = "Tools";
 
-import { Clock } from "lucide-react";
+import { Clock, Moon, Sun } from "lucide-react";
 import Layout from "../layouts/Layout.astro";
 import PrecisionClock from "../components/PrecisionClock.astro";
-import DarkModeToggle from "../components/DarkModeToggle.astro";
 ---
 
 <Layout title={title} description={description}>
-  <div class="flex flex-col items-center justify-center h-screen">
-    <PrecisionClock id="clock" />
-  </div>
-  <div class="absolute top-5 right-5">
-    <DarkModeToggle id="dark-mode-toggle" />
-  </div>
+  <main id="time-page" class="time-page">
+    <div class="frame">
+      <PrecisionClock />
+    </div>
+    <button id="theme" class="theme" type="button" aria-label="Switch theme">
+      <Sun className="sun" size={20} aria-hidden="true" />
+      <Moon className="moon" size={20} aria-hidden="true" />
+    </button>
+  </main>
 </Layout>
+
+<script>
+  document.getElementById("theme")?.addEventListener("click", () => {
+    const dark = document.documentElement.classList.toggle("dark");
+    try {
+      localStorage.theme = dark ? "dark" : "light";
+    } catch {
+      // Storage is blocked; the choice just won't be remembered.
+    }
+  });
+</script>
+
+<style>
+  /* Scoped with :has() because /map bundles this page's styles too. */
+  :global(html:has(#time-page)) {
+    --clock-paper: oklch(0.965 0.003 240);
+    --clock-accent: oklch(0.63 0.22 32);
+    --clock-ink: oklch(0.2 0.01 250);
+    color-scheme: light;
+    background: var(--clock-paper);
+  }
+
+  :global(html.dark:has(#time-page)) {
+    --clock-paper: oklch(0.16 0.008 240);
+    --clock-accent: oklch(0.7 0.2 38);
+    --clock-ink: oklch(0.95 0.005 220);
+    color-scheme: dark;
+  }
+
+  .time-page {
+    height: 100vh;
+    height: 100svh;
+    padding: clamp(1rem, 4vmin, 2.5rem);
+    background: var(--clock-paper);
+    color: var(--clock-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .frame {
+    width: 100%;
+    height: 100%;
+    container-type: size;
+  }
+
+  .theme {
+    position: fixed;
+    top: 0.75rem;
+    right: 0.75rem;
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border-radius: 50%;
+    opacity: 0.55;
+    cursor: pointer;
+    transition: opacity 0.15s;
+  }
+
+  .theme:hover,
+  .theme:focus-visible {
+    opacity: 1;
+  }
+
+  .theme :global(.moon),
+  :global(.dark) .theme :global(.sun) {
+    display: none;
+  }
+
+  :global(.dark) .theme :global(.moon) {
+    display: block;
+  }
+</style>

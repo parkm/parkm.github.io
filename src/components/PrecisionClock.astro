@@ -1,192 +1,220 @@
 ---
-export interface Props {
-  id: string;
-  timezone?: string;
-  showDigital?: boolean;
+// Analog clock with a digital readout. The page sets its colors through
+// --clock-paper, --clock-ink and --clock-accent.
+// Sized by its container: it fits whichever of width or height runs out first.
+//
+// The dial is drawn in units where its radius is 100, centered on 0,0.
+
+// Numerals sit outside the track, so no hand ever covers one.
+const NUMERAL_RADIUS = 91;
+const TRACK_RADIUS = 80;
+
+const ticks = Array.from({ length: 60 }, (_, i) => ({
+  angle: i * 6,
+  isHour: i % 5 === 0,
+}));
+const numerals = Array.from({ length: 12 }, (_, i) => {
+  const angle = ((i + 1) / 12) * Math.PI * 2;
+  return {
+    text: i + 1,
+    x: (Math.sin(angle) * NUMERAL_RADIUS).toFixed(2),
+    y: (-Math.cos(angle) * NUMERAL_RADIUS).toFixed(2),
+  };
+});
+
+interface Hand {
+  base: number;
+  width: number;
+  shoulder: number;
+  tip: number;
+  tipWidth: number;
 }
 
-const { id, timezone, showDigital = true } = Astro.props;
+/**
+ * A dauphine hand: widest at the shoulder, then a long taper. The tip is cut
+ * blunt, because a true point gets thinner than a pixel and flickers as it moves.
+ */
+function dauphine({ base, width, shoulder, tip, tipWidth }: Hand) {
+  const right = [
+    [base / 2, 0],
+    [width / 2, -shoulder],
+    [tipWidth / 2, -tip],
+  ];
+  const left = right.map(([x, y]) => [-x, y]).reverse();
+  return [...right, ...left].map((point) => point.join()).join(" ");
+}
+
+// The hour hand is much wider, and widest farther out, so it still shows on
+// both sides of the minute hand when they line up.
+const hour = { base: 2.4, width: 7.4, shoulder: 15, tip: 50, tipWidth: 1.2 };
+const minute = { base: 1.8, width: 3.4, shoulder: 12, tip: 73, tipWidth: 1.1 };
 ---
 
-<div id={id} class="flex items-center justify-center w-full">
-  <div
-    class="relative select-none rounded-full"
-    style="width: min(100%, 100vh); height: min(100%, 100vh); aspect-ratio: 1 / 1;"
-    data-clock
+<div class="clock" data-clock>
+  <svg
+    class="dial"
+    viewBox="-100 -100 200 200"
+    role="img"
+    aria-label="Analog clock"
+    data-dial
   >
-    <!-- Clock face -->
-    <div
-      class="absolute inset-0 rounded-full bg-gradient-to-b from-white to-gray-100 dark:from-gray-800 dark:to-gray-900 shadow-lg"
-      style="border-width: max(1px, min(1vw, 8px));"
-    >
-    </div>
-
-    <div class="absolute inset-0" data-face></div>
-
-    <!-- Hands -->
-    <div
-      class="absolute bottom-1/2 left-1/2 -translate-x-1/2 origin-bottom bg-gray-800 dark:bg-gray-200 rounded-full z-30"
-      style="width: 0.7%; height: 25%;"
-      data-hour
-    >
-    </div>
-    <div
-      class="absolute bottom-1/2 left-1/2 -translate-x-1/2 origin-bottom bg-gray-600 dark:bg-gray-300 rounded-full z-40"
-      style="width: 0.5%; height: 35%;"
-      data-minute
-    >
-    </div>
-    <div
-      class="absolute bottom-1/2 left-1/2 -translate-x-1/2 origin-bottom bg-red-600 rounded-full z-50"
-      style="width: 0.3%; height: 45%;"
-      data-second
-    >
-    </div>
-
-    <!-- Center -->
-    <div
-      class="absolute rounded-full bg-gray-800 dark:bg-gray-200 shadow-md left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-60"
-      style="width: 3%; height: 3%;"
-    >
-    </div>
-
     {
-      showDigital && (
-        <div
-          class="absolute left-1/2 top-[75%] -translate-x-1/2 bg-gray-800/90 dark:bg-gray-200/90 text-white dark:text-gray-900 font-mono rounded-lg shadow"
-          data-digital
+      ticks.map(({ angle, isHour }) => (
+        <line
+          class:list={["tick", { "is-hour": isHour }]}
+          y1={-TRACK_RADIUS}
+          y2={-TRACK_RADIUS + (isHour ? 5.5 : 3.2)}
+          transform={`rotate(${angle})`}
         />
-      )
+      ))
     }
-  </div>
+    {
+      numerals.map(({ text, x, y }) => (
+        <text class="numeral" x={x} y={y} dy="0.355em">
+          {text}
+        </text>
+      ))
+    }
+    <polygon points={dauphine(hour)} data-hour></polygon>
+    <polygon class="minute" points={dauphine(minute)} data-minute></polygon>
+    <circle r="3"></circle>
+    <g class="second" data-second>
+      <rect x="-0.3" y="-75" width="0.6" height="91"></rect>
+      <circle r="1.5"></circle>
+    </g>
+  </svg>
+  <time class="readout" data-readout
+    ><span data-digits></span><span class="period" data-period></span></time
+  >
 </div>
 
-<script is:inline define:vars={{ id, timezone }}>
-  (function clockInit(clockId, tz) {
-    const root = document.getElementById(clockId);
-    if (!root) return;
+<!-- Inline so the time is set before the first paint. A bundled script runs
+     after it, and reloading flashes the hands at 12. -->
+<script is:inline>
+  (() => {
+    const stillness = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const two = (n) => String(n).padStart(2, "0");
 
-    const clock = root.querySelector("[data-clock]");
-    const face = root.querySelector("[data-face]");
-    const hourHand = root.querySelector("[data-hour]");
-    const minuteHand = root.querySelector("[data-minute]");
-    const secondHand = root.querySelector("[data-second]");
-    const digital = root.querySelector("[data-digital]");
+    function startClock(root) {
+      const find = (name) => root.querySelector(`[data-${name}]`);
+      const hourHand = find("hour");
+      const minuteHand = find("minute");
+      const secondHand = find("second");
+      const readout = find("readout");
+      const digits = find("digits");
+      const period = find("period");
+      let shownSecond = -1;
 
-    const getSize = () => clock?.offsetWidth || 300;
+      const turn = (hand, degrees) =>
+        hand.setAttribute("transform", `rotate(${degrees})`);
 
-    function updateSizing() {
-      const size = getSize();
+      function tick() {
+        requestAnimationFrame(tick);
+        const now = new Date();
+        const second = Math.floor(now.getTime() / 1000);
+        const changed = second !== shownSecond;
+        // With reduced motion the second hand steps instead of sweeping.
+        if (!changed && stillness.matches) return;
 
-      if (digital) {
-        const fontSize = Math.max(10, Math.min(size * 0.04, 24));
-        const pad = Math.max(4, size * 0.02);
-        const radius = Math.max(3, size * 0.015);
-        Object.assign(digital.style, {
-          fontSize: `${fontSize}px`,
-          padding: `${pad * 0.5}px ${pad}px`,
-          borderRadius: `${radius}px`,
-        });
+        const ms = stillness.matches ? 0 : now.getMilliseconds();
+        const seconds = now.getSeconds() + ms / 1000;
+        const minutes = now.getMinutes() + seconds / 60;
+        const hours = (now.getHours() % 12) + minutes / 60;
+        turn(hourHand, hours * 30);
+        turn(minuteHand, minutes * 6);
+        turn(secondHand, seconds * 6);
+
+        if (!changed) return;
+        shownSecond = second;
+        const hour = now.getHours();
+        const rest = `${two(now.getMinutes())}:${two(now.getSeconds())}`;
+        digits.textContent = `${hour % 12 || 12}:${rest}`;
+        period.textContent = hour < 12 ? "AM" : "PM";
+        readout.dateTime = `${two(hour)}:${rest}`;
       }
+      tick();
     }
 
-    function drawFace() {
-      face.innerHTML = "";
-      const size = getSize();
-      const center = 50,
-        numR = 42,
-        tickR = 48;
-
-      for (let i = 1; i <= 12; i++) {
-        const angle = ((i * 30 - 90) * Math.PI) / 180;
-        const x = center + numR * Math.cos(angle);
-        const y = center + numR * Math.sin(angle);
-
-        const el = document.createElement("div");
-        el.textContent = i;
-        el.className = "absolute font-bold text-gray-800 dark:text-gray-100";
-        el.style.fontSize = `${Math.max(8, Math.min(size * 0.035, 20))}px`;
-        el.style.left = `${x}%`;
-        el.style.top = `${y}%`;
-        el.style.transform = "translate(-50%, -50%)";
-        face.appendChild(el);
-      }
-
-      for (let i = 0; i < 60; i++) {
-        const angle = ((i * 6 - 90) * Math.PI) / 180;
-        const x = center + tickR * Math.cos(angle);
-        const y = center + tickR * Math.sin(angle);
-
-        const tick = document.createElement("div");
-        const isHour = i % 5 === 0;
-        tick.className = "absolute bg-gray-800 dark:bg-gray-100";
-        tick.style.width = `${isHour ? Math.max(1, size * 0.006) : Math.max(1, size * 0.002)}px`;
-        tick.style.height = `${isHour ? Math.max(2, size * 0.04) : Math.max(1, size * 0.02)}px`;
-        tick.style.left = `${x}%`;
-        tick.style.top = `${y}%`;
-        tick.style.transform = `translate(-50%, -50%) rotate(${i * 6}deg)`;
-        face.appendChild(tick);
-      }
-
-      updateSizing();
-    }
-
-    function now(tz) {
-      if (!tz) return new Date();
-      const now = new Date();
-      const fmt = new Intl.DateTimeFormat("en-US", {
-        timeZone: tz,
-        hour12: false,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-      const parts = Object.fromEntries(
-        fmt
-          .formatToParts(now)
-          .filter((p) => p.type !== "literal")
-          .map((p) => [p.type, parseInt(p.value, 10)])
-      );
-      return new Date(
-        parts.year,
-        parts.month - 1,
-        parts.day,
-        parts.hour,
-        parts.minute,
-        parts.second,
-        now.getMilliseconds()
-      );
-    }
-
-    function tick() {
-      const t = now(tz);
-      const s = t.getSeconds() + t.getMilliseconds() / 1000;
-      const m = t.getMinutes() + s / 60;
-      const h = (t.getHours() % 12) + m / 60;
-
-      if (hourHand)
-        hourHand.style.transform = `translateX(-50%) rotate(${h * 30}deg)`;
-      if (minuteHand)
-        minuteHand.style.transform = `translateX(-50%) rotate(${m * 6}deg)`;
-      if (secondHand)
-        secondHand.style.transform = `translateX(-50%) rotate(${s * 6}deg)`;
-
-      if (digital) {
-        const opts = { hour: "2-digit", minute: "2-digit", second: "2-digit" };
-        if (tz) opts.timeZone = tz;
-        digital.textContent = t.toLocaleTimeString("en-US", opts);
-      }
-
-      requestAnimationFrame(tick);
-    }
-
-    drawFace();
-    const resizeObs = new ResizeObserver(drawFace);
-    resizeObs.observe(clock);
-    window.addEventListener("resize", drawFace);
-    tick();
-  })(id, timezone || null);
+    document.querySelectorAll("[data-clock]").forEach(startClock);
+  })();
 </script>
+
+<style>
+  .clock {
+    --readout: clamp(1.25rem, 3.6cqmin, 2rem);
+    --gap: clamp(1.75rem, 6cqmin, 3.5rem);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap);
+    width: 100%;
+    height: 100%;
+  }
+
+  .dial {
+    flex: none;
+    width: min(100cqw, 100cqh - var(--readout) - var(--gap));
+    aspect-ratio: 1;
+    fill: var(--clock-ink);
+  }
+
+  .tick {
+    stroke: var(--clock-ink);
+    stroke-width: 0.4;
+    opacity: 0.55;
+  }
+
+  .tick.is-hour {
+    stroke-width: 0.9;
+    opacity: 1;
+  }
+
+  .numeral {
+    font-size: 11.5px;
+    text-anchor: middle;
+  }
+
+  /* An outline in the page color keeps it apart from the hour hand. */
+  .minute {
+    stroke: var(--clock-paper);
+    stroke-width: 1.3;
+    stroke-linejoin: round;
+    paint-order: stroke;
+  }
+
+  /* Color alone separates the second hand; an outline here would erase the
+     minute hand whenever the two line up. */
+  .second {
+    fill: var(--clock-accent);
+  }
+
+  .readout {
+    display: flex;
+    align-items: baseline;
+    font-size: var(--readout);
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    letter-spacing: 0;
+    white-space: nowrap;
+  }
+
+  .period {
+    margin-left: 0.3em;
+    opacity: 0.6;
+  }
+
+  /* Short, wide screens: the readout sits beside the dial instead of under it. */
+  @container (max-height: 30rem) and (min-aspect-ratio: 3 / 2) {
+    .clock {
+      --readout: clamp(1.5rem, 5cqw, 2.75rem);
+      flex-direction: row;
+      gap: 6cqw;
+    }
+
+    .dial {
+      width: min(100cqh, 55cqw);
+    }
+  }
+</style>
