@@ -153,14 +153,19 @@ export function computeFlow(
   }
 
   // Each cell drains to its steepest downhill neighbour on the filled surface.
-  // With only eight directions to pick from, flow on smooth slopes would run
-  // in dead straight lines, so each slope is scaled by a per-cell random
-  // factor. Paths then wander around the true downhill direction.
+  // With only eight directions to pick from, flow on smooth slopes would lock
+  // to multiples of 45 degrees. Rho8 (Fairfield & Leymarie 1991) randomises
+  // the diagonal distance so that paths follow the true aspect on average.
   for (let idx = 0; idx < count; idx++) {
     const c = order[idx];
     const cx = c % w;
     const cy = (c - cx) / w;
     const fc = filled[c];
+    let hash = Math.imul(c + 1, 0x9e3779b1) ^ Math.imul(salt + 1, 0xc2b2ae35);
+    hash ^= hash >>> 15;
+    hash = Math.imul(hash, 0x85ebca6b);
+    hash ^= hash >>> 13;
+    const diagonal = 1 / (2 - (hash & 0xffff) / 65536);
     let best = -1;
     let bestSlope = 0;
     for (let k = 0; k < 8; k++) {
@@ -168,12 +173,9 @@ export function computeFlow(
       const ny = cy + DY[k];
       if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
       const nb = ny * w + nx;
-      let slope = (fc - filled[nb]) * INV_DIST[k];
-      if (slope <= 0) continue;
-      let hash = Math.imul(c * 8 + k + salt, 0x9e3779b1);
-      hash ^= hash >>> 15;
-      hash = Math.imul(hash, 0x85ebca6b);
-      slope *= 0.55 + ((hash >>> 8) & 0xffff) / 65536;
+      const drop = fc - filled[nb];
+      if (drop <= 0) continue;
+      const slope = INV_DIST[k] === 1 ? drop : drop * diagonal;
       if (slope > bestSlope) {
         bestSlope = slope;
         best = nb;
@@ -194,6 +196,12 @@ export function computeFlow(
 }
 
 /**
+ * Channels cut down to 4 m above the sea. Any lower and the smooth surface
+ * drawn between grid points would dip under it and leave specks of water.
+ */
+const MOUTH = 0.0008;
+
+/**
  * One implicit stream power step. `k` sets how far a cell with a drainage
  * area of one moves toward its downhill neighbour.
  */
@@ -211,7 +219,7 @@ export function streamPowerStep(
     if (r < 0) continue;
     const gap = Math.abs(r - c);
     const invDist = gap === 1 || gap === w ? 1 : Math.SQRT1_2;
-    const base = hgt[r] < sea ? sea : hgt[r];
+    const base = Math.max(hgt[r], sea + MOUTH);
     const f = k * Math.sqrt(area[c]) * invDist;
     // Cells sitting in a pit are below `base`, so this also fills them in.
     hgt[c] = (hgt[c] + f * base) / (1 + f);
@@ -256,6 +264,67 @@ export function thermalStep(
   for (let i = 0; i < n; i++) hgt[i] += delta[i];
 }
 
+/**
+ * Shave land that stands steeper than `talus` (height per cell). Each cell is
+ * capped by the surface that climbs at that slope from its lowest neighbours
+ * on both axes, so the limit is the same in every direction. Working upward
+ * from the outlets lets one pass settle nearly the whole map.
+ */
+export function limitSlopes(
+  hgt: Float32Array,
+  w: number,
+  h: number,
+  sea: number,
+  talus: number,
+  flow: Flow,
+) {
+  const { order, count } = flow;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let idx = 0; idx < count; idx++) {
+      const c = order[idx];
+      const x = c % w;
+      const y = (c - x) / w;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) continue;
+      const a = Math.max(sea, Math.min(hgt[c - 1], hgt[c + 1]));
+      const b = Math.max(sea, Math.min(hgt[c - w], hgt[c + w]));
+      const gap = a - b;
+      const cap =
+        Math.abs(gap) >= talus
+          ? Math.min(a, b) + talus
+          : (a + b + Math.sqrt(2 * talus * talus - gap * gap)) / 2;
+      if (hgt[c] > cap) hgt[c] = cap;
+    }
+  }
+}
+
+/**
+ * Soil creep: slow diffusion that rounds crests and gully walls. Only land
+ * moves, and nothing sinks below the sea. `rate` is stable up to 0.25.
+ */
+export function creepStep(
+  hgt: Float32Array,
+  w: number,
+  h: number,
+  sea: number,
+  rate: number,
+  delta: Float32Array,
+) {
+  delta.fill(0, 0, w * h);
+  for (let y = 1; y < h - 1; y++) {
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      if (hgt[i] < sea) continue;
+      let sum = 0;
+      if (hgt[i - 1] >= sea) sum += hgt[i - 1] - hgt[i];
+      if (hgt[i + 1] >= sea) sum += hgt[i + 1] - hgt[i];
+      if (hgt[i - w] >= sea) sum += hgt[i - w] - hgt[i];
+      if (hgt[i + w] >= sea) sum += hgt[i + w] - hgt[i];
+      delta[i] = sum * rate;
+    }
+  }
+  for (let i = 0; i < w * h; i++) hgt[i] += delta[i];
+}
+
 /** Copy each edge cell from its inner neighbour so the border follows along. */
 export function relaxEdges(hgt: Float32Array, w: number, h: number) {
   for (let x = 0; x < w; x++) {
@@ -268,9 +337,10 @@ export function relaxEdges(hgt: Float32Array, w: number, h: number) {
   }
 }
 
-const LAKE_MIN_CELL_DEPTH = 0.0012;
-const LAKE_MIN_DEPTH = 0.004;
-const LAKE_MIN_CELLS = 24;
+/** 3 m and 10 m, as fractions of the height span. */
+const LAKE_MIN_CELL_DEPTH = 0.0006;
+const LAKE_MIN_DEPTH = 0.002;
+const LAKE_MIN_CELLS = 64;
 
 /**
  * Find filled depressions big and deep enough to show as lakes.
@@ -288,11 +358,12 @@ export function computeLakes(
 ) {
   const n = w * h;
   const { filled, state } = flow;
-  // Reuse `state` as the visited marker: 0 = candidate, 1 = done.
+  // Reuse `state` as a marker: 0 = deep enough to start a lake, 2 = shallow
+  // margin of a filled depression, 1 = dry or done.
   for (let i = 0; i < n; i++) {
     surface[i] = -1;
-    state[i] =
-      hgt[i] >= sea && filled[i] - hgt[i] > LAKE_MIN_CELL_DEPTH ? 0 : 1;
+    const depth = hgt[i] >= sea ? filled[i] - hgt[i] : 0;
+    state[i] = depth > LAKE_MIN_CELL_DEPTH ? 0 : depth > 0 ? 2 : 1;
   }
 
   for (let start = 0; start < n; start++) {
@@ -300,12 +371,16 @@ export function computeLakes(
     let top = 0;
     let size = 0;
     let maxDepth = 0;
+    let level = Infinity;
     stack[top++] = start;
     state[start] = 1;
     // The component is listed in `stack` from index 0 as it is discovered.
     while (size < top) {
       const c = stack[size++];
       const depth = filled[c] - hgt[c];
+      // The flood adds a tiny slope across flats. The lowest value is the
+      // spill height, which is where a real lake would settle.
+      if (filled[c] < level) level = filled[c];
       if (depth > maxDepth) maxDepth = depth;
       const cx = c % w;
       const cy = (c - cx) / w;
@@ -320,9 +395,23 @@ export function computeLakes(
       }
     }
     if (size < LAKE_MIN_CELLS || maxDepth < LAKE_MIN_DEPTH) continue;
-    for (let s = 0; s < size; s++) {
+    // Spread into the shallows, so the shore follows the ground exactly.
+    for (let s = 0; s < top; s++) {
       const c = stack[s];
-      const level = filled[c];
+      const cx = c % w;
+      const cy = (c - cx) / w;
+      for (let k = 0; k < 8; k++) {
+        const nx = cx + DX[k];
+        const ny = cy + DY[k];
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const nb = ny * w + nx;
+        if (state[nb] !== 2 || hgt[nb] >= level) continue;
+        state[nb] = 1;
+        stack[top++] = nb;
+      }
+    }
+    for (let s = 0; s < top; s++) {
+      const c = stack[s];
       const cx = c % w;
       const cy = (c - cx) / w;
       for (let oy = -1; oy <= 1; oy++) {

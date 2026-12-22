@@ -1,31 +1,43 @@
 import {
   computeFlow,
-  computeLakes,
   createFlow,
-  relaxEdges,
   streamPowerStep,
   thermalStep,
 } from "./erosion";
-import { heightmapPng, readHeightmap, rgbaPng, splatmapPng } from "./exporters";
-import { Renderer, RIVER_SIZE, type MapStyle } from "./renderer";
-import { createRiverScratch, drawRivers } from "./rivers";
 import {
+  heightmapPng,
+  heightmapRaw,
+  readHeightmap,
+  splatmapPng,
+} from "./exporters";
+import type { Recipe } from "./generate";
+import {
+  FULL,
   METRES,
   N,
+  cellMetres,
+  sampleGrid,
+  talusFor,
+  unionRect,
+  type Rect,
+} from "./grid";
+import { History } from "./history";
+import { measureLine, type Profile } from "./measure";
+import { drawLabels, drawMeasure, findSummits, type Summit } from "./overlay";
+import { Renderer, type DrawOptions, type MapStyle } from "./renderer";
+import type { SimRequest, SimResponse } from "./sim";
+import {
   brushRect,
-  buildDetail,
-  createTerrain,
   dab,
   falloff,
-  generate,
   stamp,
   type BrushTool,
-  type Preset,
-  type Rect,
   type StampKind,
+  type Terrain,
 } from "./terrain";
+import { Viewport, type Point } from "./viewport";
 
-export type Tool = BrushTool | "erode" | "stamp";
+export type Tool = BrushTool | "erode" | "stamp" | "measure" | "pan";
 
 export interface Settings {
   tool: Tool;
@@ -33,105 +45,144 @@ export interface Settings {
   size: number;
   /** 0..1 */
   strength: number;
+  /** 0..1, share of the brush that gets the full effect. */
+  hardness: number;
   /** 0..1, how much the raise and lower brushes follow the noise field. */
   roughness: number;
+  /** Metres above sea level to flatten to, or null to use the stroke start. */
+  level: number | null;
   stamp: StampKind;
+  /** Metres. */
+  stampHeight: number;
   /** Sea level as a height in 0..1. */
   sea: number;
+  /** Width of the map on the ground. */
+  mapKm: number;
+  erosionSteps: number;
+  /** Degrees. Erosion crumbles slopes steeper than this. */
+  maxSlope: number;
   style: MapStyle;
   contours: boolean;
+  /** Metres between contours, or 0 to pick from the zoom level. */
+  interval: number;
+  labels: boolean;
   rivers: boolean;
+  /** Share of the map that must drain through a point to start a river. */
+  riverShare: number;
+  azimuth: number;
+  altitude: number;
+  relief: number;
 }
 
 export interface Status {
   canUndo: boolean;
   canRedo: boolean;
-  /** 0..1 while a whole-map erosion run is in progress, otherwise null. */
-  eroding: number | null;
+  /** A whole-map job in the worker, with progress in 0..1. */
+  job: { kind: "generate" | "erode"; progress: number } | null;
+}
+
+export interface Scale {
+  metresPerPixel: number;
+  interval: number;
 }
 
 export interface Callbacks {
   onStatus(status: Status): void;
   onHover(text: string): void;
+  onScale(scale: Scale): void;
+  onProfile(profile: Profile | null): void;
+  /** Settings changed from the map, by a modifier key or the wheel. */
+  onSettings(patch: Partial<Settings>): void;
+  onError(message: string): void;
 }
 
-const UNDO_LIMIT = 30;
-/** Stream power strength for one whole-map erosion step. */
-const ERODE_K = 0.05;
-/** Steepest stable slope, in height per cell. */
-const TALUS = 0.011;
-const HYDRO_INTERVAL_MS = 300;
+export const MIN_SIZE = 4;
+export const MAX_SIZE = 240;
 export const IMAGE_SIZE = 2048;
+const IMAGE_SCALE = 1.5;
+const GRAB_PX = 14;
+const INTERVALS = [5, 10, 20, 50, 100, 200, 500];
 
 interface Stroke {
-  tool: Exclude<Tool, "stamp">;
-  lastX: number;
-  lastY: number;
-  x: number;
-  y: number;
+  tool: BrushTool | "erode";
+  from: Point;
+  /** Positions the pointer has passed since the last frame. */
+  path: Point[];
   target: number;
+  pressure: number;
   time: number;
+  touched: Rect | null;
 }
 
-interface Pinch {
-  distance: number;
-  midX: number;
-  midY: number;
-  viewX: number;
-  viewY: number;
-  viewSize: number;
+interface Placement {
+  seed: number;
+  touched: Rect | null;
 }
 
 export class Engine {
-  private terrain = createTerrain(1);
+  private terrain: Terrain = {
+    h: new Float32Array(N * N),
+    detail: new Float32Array(N * N).fill(1),
+  };
+  private lakes: Float32Array = new Float32Array(N * N).fill(-1);
+  private area: Float32Array = new Float32Array(N * N);
+  private summits: Summit[] = [];
+  private history = new History();
   private renderer: Renderer;
-  private flow = createFlow(N * N);
-  private brushFlow = createFlow(N * N);
-  private window = new Float32Array(N * N);
-  private delta = new Float32Array(N * N);
-  private lakes = new Float32Array(N * N).fill(-1);
-  private stack = new Int32Array(N * N);
-  private riverCanvas = document.createElement("canvas");
-  private riverCtx: CanvasRenderingContext2D;
-  private riverScratch = createRiverScratch(N * N);
+  private overlayCtx: CanvasRenderingContext2D;
 
-  private undoStack: Float32Array[] = [];
-  private redoStack: Float32Array[] = [];
-  private erodeLeft = 0;
-  private erodeTotal = 0;
+  private brushFlow = createFlow((2 * MAX_SIZE + 10) ** 2);
+  private brushWindow = new Float32Array((2 * MAX_SIZE + 10) ** 2);
+  private brushDelta = new Float32Array((2 * MAX_SIZE + 10) ** 2);
   private salt = 1;
 
-  /** Map position and size in CSS pixels. */
-  private view = { x: 0, y: 0, size: 100 };
-  private viewTouched = false;
-  private width = 1;
-  private height = 1;
-  private dpr = 1;
+  private worker: Worker;
+  private jobId = 0;
+  private job: Status["job"] = null;
+  private hydroDirty = false;
+  private hydroPending = false;
+  private settledWaiters: (() => void)[] = [];
 
-  private pointers = new Map<number, { x: number; y: number }>();
+  private view = new Viewport();
+  private dpr = 1;
+  private scale: Scale = { metresPerPixel: 0, interval: 0 };
+
+  private pointers = new Map<number, Point>();
   private stroke: Stroke | null = null;
-  private panning: { x: number; y: number } | null = null;
-  private pinch: Pinch | null = null;
+  private placement: Placement | null = null;
+  private panning: Point | null = null;
+  private pinch: { distance: number; mid: Point } | null = null;
   private panKey = false;
-  private hover: { x: number; y: number } | null = null;
+  private hover: Point | null = null;
+  private line: { a: Point; b: Point } | null = null;
+  private dragging: "a" | "b" | null = null;
+  private marker: number | null = null;
 
   private frame = 0;
-  private hydroDirty = false;
-  private hydroTime = 0;
   private destroyed = false;
   private resizeObserver: ResizeObserver;
   private abort = new AbortController();
 
   constructor(
     private canvas: HTMLCanvasElement,
+    private overlay: HTMLCanvasElement,
     private cursor: HTMLElement,
     private settings: Settings,
     private callbacks: Callbacks,
   ) {
     this.renderer = new Renderer(canvas);
-    this.riverCanvas.width = RIVER_SIZE;
-    this.riverCanvas.height = RIVER_SIZE;
-    this.riverCtx = this.riverCanvas.getContext("2d")!;
+    this.overlayCtx = overlay.getContext("2d")!;
+    this.worker = new Worker(new URL("./sim.worker.ts", import.meta.url), {
+      type: "module",
+    });
+    this.worker.onmessage = this.onSim;
+    this.worker.onerror = () =>
+      callbacks.onError(
+        "The terrain simulation stopped working. Try reloading.",
+      );
+    this.terrain.h.fill(Math.max(0, settings.sea - 0.04));
+    this.renderer.setHeight(this.terrain.h);
+    this.renderer.setLakes(this.lakes);
 
     const signal = this.abort.signal;
     canvas.addEventListener("pointerdown", this.onPointerDown, { signal });
@@ -147,6 +198,7 @@ export class Engine {
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(canvas);
     this.resize();
+    this.updateCursor();
   }
 
   destroy() {
@@ -154,175 +206,309 @@ export class Engine {
     this.abort.abort();
     this.resizeObserver.disconnect();
     cancelAnimationFrame(this.frame);
+    this.worker.terminate();
     this.renderer.dispose();
   }
 
   // ---- Settings and commands ------------------------------------------
 
   setSettings(next: Settings) {
-    const seaChanged = next.sea !== this.settings.sea;
+    const prev = this.settings;
     this.settings = next;
-    if (seaChanged) this.hydroDirty = true;
+    if (next.sea !== prev.sea || next.riverShare !== prev.riverShare) {
+      this.hydroDirty = true;
+    }
+    if (next.sea !== prev.sea || next.mapKm !== prev.mapKm) this.updateLine();
+    if (next.tool !== prev.tool) this.setLine(null);
     this.updateCursor();
+    this.updateHover();
     this.requestFrame();
   }
 
   setPanKey(down: boolean) {
     this.panKey = down;
-    this.canvas.style.cursor = down ? "grab" : "";
     this.updateCursor();
   }
 
   /** Replace the map. Pass `record: false` for the first map of a session. */
-  newMap(preset: Preset, record = true) {
-    if (record) this.pushUndo();
-    const seed = Math.floor(Math.random() * 1e9);
-    this.terrain.detail = buildDetail(seed);
-    generate(this.terrain, preset, seed, this.settings.sea);
-    this.erodeLeft = 0;
-    this.afterEdit();
-    if (preset !== "blank") this.startErosion(30);
-    else this.emitStatus();
+  newMap(recipe: Omit<Recipe, "sea" | "mapKm">, record = true) {
+    this.finishEdit();
+    this.cancelJob();
+    if (record) this.recordAll();
+    const { sea, mapKm, maxSlope, riverShare } = this.settings;
+    this.startJob("generate", {
+      type: "generate",
+      job: ++this.jobId,
+      recipe: { ...recipe, sea, mapKm },
+      steps: 30,
+      maxSlope,
+      riverShare,
+    });
   }
 
-  /** Run erosion over the whole map, one step per frame. */
-  erode(steps: number) {
-    if (this.erodeLeft > 0) return;
-    this.pushUndo();
-    this.startErosion(steps);
+  /** Run erosion over the whole map. */
+  erode() {
+    if (this.job) return;
+    this.finishEdit();
+    this.recordAll();
+    const { sea, mapKm, maxSlope, riverShare, erosionSteps } = this.settings;
+    this.startJob("erode", {
+      type: "erode",
+      job: ++this.jobId,
+      h: this.terrain.h.slice(),
+      sea,
+      steps: erosionSteps,
+      talus: talusFor(maxSlope, mapKm),
+      riverShare,
+    });
   }
 
-  stopErosion() {
-    if (this.erodeLeft === 0) return;
-    this.erodeLeft = 0;
+  /** Stop the running job and keep the map as it is now. */
+  stopJob() {
+    this.cancelJob();
     this.hydroDirty = true;
     this.emitStatus();
     this.requestFrame();
   }
 
   undo() {
-    this.swapHistory(this.undoStack, this.redoStack);
+    this.step(() => this.history.undo(this.terrain.h));
   }
 
   redo() {
-    this.swapHistory(this.redoStack, this.undoStack);
+    this.step(() => this.history.redo(this.terrain.h));
   }
 
   resetView() {
-    this.viewTouched = false;
-    this.fitView();
+    this.view.fit();
+    this.viewChanged();
+  }
+
+  zoom(factor: number) {
+    const { width, height } = this.view;
+    this.view.zoomAt({ x: width / 2, y: height / 2 }, factor);
+    this.viewChanged();
+  }
+
+  pan(dx: number, dy: number) {
+    this.view.pan(dx, dy);
+    this.viewChanged();
+  }
+
+  clearLine() {
+    this.setLine(null);
+  }
+
+  /** Mark a point along the measured line, as a share of its length. */
+  setMarker(t: number | null) {
+    this.marker = t;
     this.requestFrame();
   }
 
-  exportHeightmap(size: number) {
-    return heightmapPng(this.terrain.h, size);
+  exportHeightmap(size: number, format: "png" | "raw") {
+    return format === "raw"
+      ? heightmapRaw(this.terrain.h, size)
+      : heightmapPng(this.terrain.h, size);
   }
 
   exportSplatmap(size: number) {
-    return splatmapPng(this.terrain.h, size, this.settings.sea);
+    const { sea, mapKm } = this.settings;
+    return splatmapPng(this.terrain.h, size, sea, mapKm);
   }
 
-  exportImage() {
-    this.refreshHydrology();
-    const pixels = this.renderer.renderImage(IMAGE_SIZE, this.settings);
-    return rgbaPng(pixels, IMAGE_SIZE);
+  async exportImage(): Promise<Blob> {
+    await this.settled();
+    const size = IMAGE_SIZE;
+    const options = this.drawOptions();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const ctx = canvas.getContext("2d")!;
+    const pixels = this.renderer.renderImage(size, IMAGE_SCALE, options);
+    ctx.putImageData(new ImageData(pixels, size, size), 0, 0);
+    this.drawLabels(ctx, { x: 0, y: 0, size, scale: IMAGE_SCALE }, size, size);
+    return new Promise((resolve, reject) =>
+      canvas.toBlob(
+        (blob) =>
+          blob ? resolve(blob) : reject(new Error("Couldn't save the image.")),
+        "image/png",
+      ),
+    );
   }
 
   async importHeightmap(file: File) {
     const heights = await readHeightmap(file);
     if (this.destroyed) return;
-    this.pushUndo();
-    this.erodeLeft = 0;
+    this.finishEdit();
+    this.cancelJob();
+    this.recordAll();
     this.terrain.h.set(heights);
-    this.afterEdit();
+    this.changed(FULL);
     this.emitStatus();
   }
 
   // ---- History ---------------------------------------------------------
 
-  private pushUndo() {
-    this.undoStack.push(this.terrain.h.slice());
-    if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
-    this.redoStack.length = 0;
+  private recordAll() {
+    this.history.begin(this.terrain.h);
+    this.history.commit(FULL);
+  }
+
+  private step(move: () => Rect | null) {
+    this.finishEdit();
+    this.cancelJob();
+    const rect = move();
+    if (rect) this.changed(rect);
+    this.hydroDirty = true;
+    this.requestFrame();
     this.emitStatus();
   }
 
-  private swapHistory(from: Float32Array[], to: Float32Array[]) {
-    const snapshot = from.pop();
-    if (!snapshot) return;
-    this.erodeLeft = 0;
+  /** End any stroke or stamp in progress and make it one undo step. */
+  private finishEdit() {
+    if (this.stroke) this.strokeStep(performance.now());
+    const edit = this.stroke ?? this.placement;
+    if (!edit) return;
     this.stroke = null;
-    to.push(this.terrain.h.slice());
-    this.terrain.h.set(snapshot);
-    this.afterEdit();
+    this.placement = null;
+    if (edit.touched) this.history.commit(edit.touched);
+    this.hydroDirty = true;
+    this.requestFrame();
     this.emitStatus();
+  }
+
+  /** Take back the stroke or stamp in progress. */
+  private cancelEdit() {
+    const edit = this.stroke ?? this.placement;
+    this.stroke = null;
+    this.placement = null;
+    if (!edit?.touched) return;
+    this.history.restore(this.terrain.h, edit.touched);
+    this.changed(edit.touched);
   }
 
   private emitStatus() {
     this.callbacks.onStatus({
-      canUndo: this.undoStack.length > 0,
-      canRedo: this.redoStack.length > 0,
-      eroding: this.erodeLeft > 0 ? 1 - this.erodeLeft / this.erodeTotal : null,
+      canUndo: this.history.canUndo,
+      canRedo: this.history.canRedo,
+      job: this.job,
     });
   }
 
   // ---- Simulation ------------------------------------------------------
 
-  /** Call after the whole height grid has changed. */
-  private afterEdit() {
-    this.renderer.setHeight(this.terrain.h);
+  private post(message: SimRequest) {
+    const h = "h" in message ? [message.h.buffer as ArrayBuffer] : [];
+    this.worker.postMessage(message, h);
+  }
+
+  private startJob(
+    kind: "generate" | "erode",
+    message: Extract<SimRequest, { job: number }>,
+  ) {
+    this.job = { kind, progress: 0 };
+    this.post(message);
+    this.emitStatus();
+    this.updateCursor();
+  }
+
+  private cancelJob() {
+    if (!this.job) return;
+    this.job = null;
+    this.jobId++;
+    this.post({ type: "stop" });
+    this.updateCursor();
+  }
+
+  private onSim = ({ data }: MessageEvent<SimResponse>) => {
+    if (data.type === "hydrology") {
+      if (data.job === null) this.hydroPending = false;
+      else if (data.job !== this.jobId) {
+        data.rivers.close();
+        return;
+      }
+      this.lakes = data.lakes;
+      this.area = data.area;
+      this.renderer.setLakes(data.lakes);
+      this.renderer.setRivers(data.rivers);
+      data.rivers.close();
+      this.summits = findSummits(this.terrain.h, this.settings.sea);
+      this.updateHover();
+      this.requestFrame();
+      return;
+    }
+    if (data.job !== this.jobId || !this.job) return;
+    this.terrain.h.set(data.h);
+    if (data.detail) this.terrain.detail = data.detail;
+    this.job = data.done ? null : { ...this.job, progress: data.progress };
+    this.changed(FULL);
+    this.emitStatus();
+    if (data.done) this.updateCursor();
+  };
+
+  /** Call after heights inside `rect` have changed. */
+  private changed(rect: Rect) {
+    this.renderer.setHeight(this.terrain.h, rect);
     this.hydroDirty = true;
-    this.hydroTime = 0;
+    if (rect === FULL) {
+      this.summits = findSummits(this.terrain.h, this.settings.sea);
+    }
+    this.updateLine();
+    this.updateHover();
     this.requestFrame();
   }
 
-  private startErosion(steps: number) {
-    this.erodeLeft = steps;
-    this.erodeTotal = steps;
-    this.emitStatus();
-    this.requestFrame();
+  /** Rivers and lakes follow edits as fast as the worker can redo them. */
+  private updateHydrology() {
+    if (this.job || this.hydroPending) return;
+    if (!this.hydroDirty) {
+      this.settledWaiters.splice(0).forEach((resolve) => resolve());
+      return;
+    }
+    this.hydroDirty = false;
+    this.hydroPending = true;
+    this.post({
+      type: "hydrology",
+      h: this.terrain.h.slice(),
+      sea: this.settings.sea,
+      riverShare: this.settings.riverShare,
+      riverSize: this.stroke ? 2048 : this.renderer.riverSize,
+    });
+    // Once the stroke ends, redo it with the full-size river mask.
+    if (this.stroke) this.hydroDirty = true;
   }
 
-  private erosionStep() {
-    const { h } = this.terrain;
-    const { sea } = this.settings;
-    computeFlow(h, N, N, sea, this.flow, this.salt++);
-    // The routing from before this step is close enough to draw rivers
-    // with while the run is going.
-    if (this.erodeLeft % 3 === 0) this.drawHydrology();
-    streamPowerStep(h, N, sea, this.flow, ERODE_K);
-    thermalStep(h, N, N, TALUS, 0.5, this.delta);
-    thermalStep(h, N, N, TALUS, 0.5, this.delta);
-    relaxEdges(h, N, N);
-    this.renderer.setHeight(h);
-    this.erodeLeft--;
-    if (this.erodeLeft === 0) this.hydroDirty = true;
-    this.emitStatus();
+  /** Resolves when rivers and lakes match the terrain. */
+  private settled() {
+    return new Promise<void>((resolve) => {
+      this.settledWaiters.push(resolve);
+      this.requestFrame();
+    });
   }
 
   /** Erosion limited to the brush: route water inside a window around it. */
-  private erodeDab(cx: number, cy: number, radius: number, amount: number) {
-    const rect = brushRect(cx, cy, radius + 3);
+  private erodeDab(p: Point, amount: number) {
+    const { size, sea, hardness, maxSlope, mapKm } = this.settings;
+    const rect = brushRect(p.x, p.y, size + 3);
     if (!rect) return null;
     const { h } = this.terrain;
-    const { sea } = this.settings;
     const w = rect.x1 - rect.x0;
     const rows = rect.y1 - rect.y0;
     if (w < 3 || rows < 3) return null;
-    const win = this.window;
+    const win = this.brushWindow;
     for (let y = 0; y < rows; y++) {
       const src = (rect.y0 + y) * N + rect.x0;
       win.set(h.subarray(src, src + w), y * w);
     }
     computeFlow(win, w, rows, sea, this.brushFlow, this.salt++);
     streamPowerStep(win, w, sea, this.brushFlow, amount);
-    thermalStep(win, w, rows, TALUS, 0.5, this.delta);
-    const inv = 1 / (radius * radius);
+    const talus = talusFor(maxSlope, mapKm);
+    thermalStep(win, w, rows, talus, 0.5, this.brushDelta);
+    const inv = 1 / (size * size);
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < w; x++) {
-        const dx = rect.x0 + x - cx;
-        const dy = rect.y0 + y - cy;
-        const f = falloff((dx * dx + dy * dy) * inv);
+        const dx = rect.x0 + x - p.x;
+        const dy = rect.y0 + y - p.y;
+        const f = falloff((dx * dx + dy * dy) * inv, hardness);
         if (f === 0) continue;
         const i = (rect.y0 + y) * N + rect.x0 + x;
         h[i] += (win[y * w + x] - h[i]) * Math.min(1, f * 1.5);
@@ -331,217 +517,331 @@ export class Engine {
     return rect;
   }
 
-  private refreshHydrology() {
-    computeFlow(this.terrain.h, N, N, this.settings.sea, this.flow);
-    this.drawHydrology();
-    this.hydroDirty = false;
-    this.hydroTime = performance.now();
-  }
-
-  private drawHydrology() {
-    const { h } = this.terrain;
-    const { sea } = this.settings;
-    computeLakes(h, N, N, sea, this.flow, this.lakes, this.stack);
-    this.renderer.setLakes(this.lakes);
-    drawRivers(
-      this.riverCtx,
-      RIVER_SIZE,
-      h,
-      N,
-      sea,
-      this.flow,
-      this.lakes,
-      this.riverScratch,
-    );
-    this.renderer.setRivers(this.riverCanvas);
-  }
-
   private strokeStep(now: number) {
     const s = this.stroke;
     if (!s) return;
-    const { size, strength, roughness } = this.settings;
+    const { size, strength, hardness, roughness } = this.settings;
     const dt = Math.min(0.05, (now - s.time) / 1000);
-    s.time = now;
     if (dt <= 0) return;
+    s.time = now;
 
-    const dist = Math.hypot(s.x - s.lastX, s.y - s.lastY);
-    const steps = Math.max(1, Math.min(40, Math.ceil(dist / (size * 0.3))));
+    // Spread this frame's effect evenly along the path the pointer took.
+    const points = [s.from, ...s.path];
+    let length = 0;
+    for (let i = 1; i < points.length; i++) {
+      length += Math.hypot(
+        points[i].x - points[i - 1].x,
+        points[i].y - points[i - 1].y,
+      );
+    }
+    const most = s.tool === "erode" ? (size > 100 ? 1 : 3) : 48;
+    const steps = Math.max(1, Math.min(most, Math.ceil(length / (size * 0.2))));
+    const share = (dt / steps) * s.pressure;
     let dirty: Rect | null = null;
+    let leg = 1;
+    let walked = 0;
     for (let k = 1; k <= steps; k++) {
-      const t = k / steps;
-      const x = s.lastX + (s.x - s.lastX) * t;
-      const y = s.lastY + (s.y - s.lastY) * t;
-      const share = dt / steps;
+      const goal = (length * k) / steps;
+      let at = points[points.length - 1];
+      for (; leg < points.length; leg++) {
+        const a = points[leg - 1];
+        const b = points[leg];
+        const run = Math.hypot(b.x - a.x, b.y - a.y);
+        if (walked + run >= goal && run > 0) {
+          const t = (goal - walked) / run;
+          at = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+          break;
+        }
+        walked += run;
+      }
       let rect: Rect | null;
       if (s.tool === "erode") {
-        rect = this.erodeDab(x, y, size, (0.3 + strength * 3) * share);
+        rect = this.erodeDab(at, (0.3 + strength * 3) * share);
       } else {
-        const amount =
-          s.tool === "raise" || s.tool === "lower"
-            ? (0.03 + strength * strength * 0.5) * share
-            : (1 + strength * 14) * share;
-        rect = dab(
-          this.terrain,
-          s.tool,
-          x,
-          y,
-          size,
-          amount,
+        const builds = s.tool === "raise" || s.tool === "lower";
+        rect = dab(this.terrain, s.tool, {
+          ...at,
+          radius: size,
+          hardness,
           roughness,
-          s.target,
-        );
+          target: s.target,
+          amount: builds
+            ? (0.01 + strength * strength * 0.55) * share
+            : (1 + strength * (s.tool === "smooth" ? 28 : 14)) * share,
+        });
       }
-      if (rect) {
-        dirty = dirty
-          ? {
-              x0: Math.min(dirty.x0, rect.x0),
-              y0: Math.min(dirty.y0, rect.y0),
-              x1: Math.max(dirty.x1, rect.x1),
-              y1: Math.max(dirty.y1, rect.y1),
-            }
-          : rect;
-      }
+      dirty = unionRect(dirty, rect);
     }
-    s.lastX = s.x;
-    s.lastY = s.y;
+    s.from = points[points.length - 1];
+    s.path = [];
     if (dirty) {
-      this.renderer.setHeight(this.terrain.h, dirty);
-      this.hydroDirty = true;
+      s.touched = unionRect(s.touched, dirty);
+      this.changed(dirty);
     }
   }
 
-  // ---- Frame loop ------------------------------------------------------
+  /** Put the stamp under the pointer, moving it if it is already down. */
+  private placeStamp(p: Point) {
+    const place = this.placement;
+    if (!place) return;
+    const { h } = this.terrain;
+    const { stamp: kind, size, stampHeight } = this.settings;
+    const old = place.touched;
+    if (old) this.history.restore(h, old);
+    place.touched = stamp(
+      this.terrain,
+      kind,
+      p.x,
+      p.y,
+      size,
+      stampHeight,
+      place.seed,
+    );
+    const dirty = unionRect(old, place.touched);
+    if (dirty) this.changed(dirty);
+  }
+
+  // ---- Measuring -------------------------------------------------------
+
+  private setLine(line: { a: Point; b: Point } | null) {
+    if (!line && !this.line) return;
+    this.line = line;
+    this.marker = null;
+    this.updateLine();
+    this.requestFrame();
+  }
+
+  private updateLine() {
+    const { line, settings } = this;
+    if (!line) {
+      this.callbacks.onProfile(null);
+      return;
+    }
+    this.callbacks.onProfile(
+      measureLine(
+        this.terrain.h,
+        line.a,
+        line.b,
+        settings.sea,
+        cellMetres(settings.mapKm),
+      ),
+    );
+  }
+
+  private toScreen(p: Point): Point {
+    const k = this.view.size / (N - 1);
+    return { x: this.view.x + p.x * k, y: this.view.y + p.y * k };
+  }
+
+  // ---- Drawing ---------------------------------------------------------
 
   private requestFrame() {
     if (this.frame || this.destroyed) return;
     this.frame = requestAnimationFrame(this.tick);
   }
 
+  private drawOptions(): DrawOptions {
+    const { settings } = this;
+    return {
+      ...settings,
+      interval: this.scale.interval,
+      cellMetres: cellMetres(settings.mapKm),
+    };
+  }
+
+  private drawLabels(
+    ctx: CanvasRenderingContext2D,
+    view: { x: number; y: number; size: number; scale: number },
+    width: number,
+    height: number,
+  ) {
+    const { style, sea, contours, labels } = this.settings;
+    if (!labels || style === "height") return;
+    const { interval } = this.scale;
+    drawLabels(
+      ctx,
+      view,
+      width,
+      height,
+      this.terrain.h,
+      this.lakes,
+      this.summits,
+      { style, sea, interval, contours },
+    );
+  }
+
   private tick = (now: number) => {
     this.frame = 0;
-    if (this.erodeLeft > 0) this.erosionStep();
     this.strokeStep(now);
+    this.updateHydrology();
+    this.updateScale();
 
-    // Rivers and lakes are too slow to redo every frame of a stroke, so
-    // they catch up a few times a second and once more when it ends.
-    if (
-      this.hydroDirty &&
-      this.erodeLeft === 0 &&
-      (!this.stroke || now - this.hydroTime > HYDRO_INTERVAL_MS)
-    ) {
-      this.refreshHydrology();
-    }
+    const { dpr, overlay, overlayCtx } = this;
+    const view = {
+      x: this.view.x * dpr,
+      y: this.view.y * dpr,
+      size: this.view.size * dpr,
+      scale: dpr,
+    };
+    this.renderer.draw(view, this.drawOptions());
 
-    this.renderer.draw(
-      {
-        x: this.view.x * this.dpr,
-        y: this.view.y * this.dpr,
-        size: this.view.size * this.dpr,
-      },
-      this.settings,
-    );
-    if (this.stroke || this.erodeLeft > 0 || this.hydroDirty) {
-      this.requestFrame();
+    overlayCtx.clearRect(0, 0, overlay.width, overlay.height);
+    this.drawLabels(overlayCtx, view, overlay.width, overlay.height);
+    if (this.line) {
+      const { a, b } = this.line;
+      const t = this.marker;
+      const device = (p: Point) => {
+        const s = this.toScreen(p);
+        return { x: s.x * dpr, y: s.y * dpr };
+      };
+      const marker =
+        t === null
+          ? null
+          : device({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+      drawMeasure(overlayCtx, device(a), device(b), marker, dpr);
     }
+    if (this.stroke) this.requestFrame();
   };
 
-  // ---- View ------------------------------------------------------------
+  /** Work out the contour interval and tell the scale bar if it changed. */
+  private updateScale() {
+    const { mapKm, interval } = this.settings;
+    const metresPerPixel = (mapKm * 1000) / this.view.size;
+    const chosen =
+      interval ||
+      (INTERVALS.find((v) => v >= metresPerPixel * 4) ??
+        INTERVALS[INTERVALS.length - 1]);
+    if (
+      metresPerPixel === this.scale.metresPerPixel &&
+      chosen === this.scale.interval
+    ) {
+      return;
+    }
+    this.scale = { metresPerPixel, interval: chosen };
+    this.callbacks.onScale(this.scale);
+  }
 
   private resize() {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
-    this.width = rect.width;
-    this.height = rect.height;
+    this.view.resize(rect.width, rect.height);
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.canvas.width = Math.round(rect.width * this.dpr);
-    this.canvas.height = Math.round(rect.height * this.dpr);
-    if (!this.viewTouched) this.fitView();
+    for (const canvas of [this.canvas, this.overlay]) {
+      canvas.width = Math.round(rect.width * this.dpr);
+      canvas.height = Math.round(rect.height * this.dpr);
+    }
     // Draw now rather than next frame so the canvas never shows blank.
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.tick(performance.now());
   }
 
-  private fitView() {
-    const margin = Math.min(this.width, this.height) > 520 ? 24 : 8;
-    const size = Math.max(64, Math.min(this.width, this.height) - margin * 2);
-    this.view = {
-      x: (this.width - size) / 2,
-      y: (this.height - size) / 2,
-      size,
-    };
-  }
-
-  private zoomAt(x: number, y: number, factor: number) {
-    const fit = Math.min(this.width, this.height);
-    const size = Math.min(
-      fit * 16,
-      Math.max(fit * 0.4, this.view.size * factor),
-    );
-    const k = size / this.view.size;
-    this.view = {
-      x: x - (x - this.view.x) * k,
-      y: y - (y - this.view.y) * k,
-      size,
-    };
-    this.viewTouched = true;
+  private viewChanged() {
     this.updateCursor();
+    this.updateHover();
     this.requestFrame();
   }
 
-  private local(e: PointerEvent | WheelEvent) {
-    const rect = this.canvas.getBoundingClientRect();
-    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
-  }
-
-  /** Canvas position to grid cell coordinates. */
-  private toCell(p: { x: number; y: number }) {
-    return {
-      x: ((p.x - this.view.x) / this.view.size) * N - 0.5,
-      y: ((p.y - this.view.y) / this.view.size) * N - 0.5,
-    };
-  }
-
-  private heightAt(cx: number, cy: number) {
-    const x = Math.round(cx);
-    const y = Math.round(cy);
-    if (x < 0 || y < 0 || x >= N || y >= N) return null;
-    return this.terrain.h[y * N + x];
-  }
-
   private updateCursor() {
+    const { size, hardness, tool } = this.settings;
+    const pans = this.panKey || tool === "pan";
+    const paints = !pans && tool !== "measure";
+    this.canvas.style.cursor = this.panning
+      ? "grabbing"
+      : pans
+        ? "grab"
+        : this.job && paints
+          ? "progress"
+          : "crosshair";
     const p = this.hover;
-    const show = p && !this.panning && !this.pinch && !this.panKey;
+    const show = p && paints && !this.panning && !this.pinch && !this.job;
     this.cursor.style.display = show ? "block" : "none";
-    if (!p || !show) return;
-    const d = ((this.settings.size * 2) / N) * this.view.size;
+    if (!show) return;
+    const d = ((size * 2) / (N - 1)) * this.view.size;
     this.cursor.style.width = `${d}px`;
     this.cursor.style.height = `${d}px`;
     this.cursor.style.transform = `translate(${p.x - d / 2}px, ${p.y - d / 2}px)`;
+    this.cursor.style.setProperty(
+      "--core",
+      tool === "stamp" ? "0" : `${hardness}`,
+    );
   }
 
-  private updateHover(p: { x: number; y: number } | null) {
-    if (!p) {
-      this.callbacks.onHover("");
-      return;
+  private updateHover() {
+    this.callbacks.onHover(this.hover ? this.describe(this.hover) : "");
+  }
+
+  private describe(p: Point) {
+    const at = this.view.toGrid(p);
+    if (at.x < 0 || at.y < 0 || at.x > N - 1 || at.y > N - 1) return "";
+    const { sea, mapKm, rivers, riverShare } = this.settings;
+    const cell = cellMetres(mapKm);
+    const s = sampleGrid(this.terrain.h, at.x, at.y);
+    const metres = Math.round((s.h - sea) * METRES);
+    const km = (v: number) => ((v * cell) / 1000).toFixed(2);
+    const place = `${km(at.x)} km E, ${km(at.y)} km S`;
+    if (s.h < sea) {
+      return `${(-metres).toLocaleString()} m below sea level · ${place}`;
     }
-    const cell = this.toCell(p);
-    const h = this.heightAt(cell.x, cell.y);
-    if (h === null) {
-      this.callbacks.onHover("");
-      return;
+    const slope =
+      (Math.atan((Math.hypot(s.gx, s.gy) * METRES) / cell) * 180) / Math.PI;
+    const parts = [
+      `${metres.toLocaleString()} m`,
+      `${slope.toFixed(0)}° slope`,
+      place,
+    ];
+    const near = Math.round(at.y) * N + Math.round(at.x);
+    if (this.lakes[near] > s.h) {
+      const depth = Math.max(1, Math.round((this.lakes[near] - s.h) * METRES));
+      parts.push(`lake, ${depth} m deep`);
+    } else if (rivers) {
+      const drained = this.drainageNear(at) / (N * N);
+      if (drained >= riverShare) {
+        const km2 = drained * mapKm * mapKm;
+        parts.push(`river draining ${km2.toFixed(km2 < 10 ? 1 : 0)} km²`);
+      }
     }
-    const metres = Math.round(((h - this.settings.sea) * METRES) / 10) * 10;
-    this.callbacks.onHover(
-      metres < 0
-        ? `${(-metres).toLocaleString()} m deep`
-        : `${metres.toLocaleString()} m`,
-    );
+    return parts.join(" · ");
+  }
+
+  /** Largest drainage within a few pixels, so thin rivers are easy to hit. */
+  private drainageNear(at: Point) {
+    const reach = Math.max(1, Math.round((3 * (N - 1)) / this.view.size));
+    const cx = Math.round(at.x);
+    const cy = Math.round(at.y);
+    let most = 0;
+    for (let y = cy - reach; y <= cy + reach; y++) {
+      for (let x = cx - reach; x <= cx + reach; x++) {
+        if (x < 0 || y < 0 || x >= N || y >= N) continue;
+        const i = y * N + x;
+        if (this.terrain.h[i] >= this.settings.sea) {
+          most = Math.max(most, this.area[i]);
+        }
+      }
+    }
+    return most;
   }
 
   // ---- Input -----------------------------------------------------------
 
+  private local(e: PointerEvent | WheelEvent): Point {
+    const rect = this.canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  }
+
+  private pinchState() {
+    const [a, b] = [...this.pointers.values()];
+    return {
+      distance: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    };
+  }
+
   private onPointerDown = (e: PointerEvent) => {
+    // Give the keyboard back to the map after using a button or field.
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     const p = this.local(e);
     this.canvas.setPointerCapture(e.pointerId);
     this.pointers.set(e.pointerId, p);
@@ -549,101 +849,112 @@ export class Engine {
     if (this.pointers.size === 2) {
       // A second finger turns the gesture into pan and zoom. Whatever the
       // first finger painted in the meantime is taken back.
-      if (this.stroke) {
-        this.stroke = null;
-        const snapshot = this.undoStack.pop();
-        if (snapshot) {
-          this.terrain.h.set(snapshot);
-          this.afterEdit();
-          this.emitStatus();
-        }
-      }
+      this.cancelEdit();
       this.panning = null;
-      const [a, b] = [...this.pointers.values()];
-      this.pinch = {
-        distance: Math.hypot(a.x - b.x, a.y - b.y) || 1,
-        midX: (a.x + b.x) / 2,
-        midY: (a.y + b.y) / 2,
-        viewX: this.view.x,
-        viewY: this.view.y,
-        viewSize: this.view.size,
-      };
+      this.dragging = null;
+      this.pinch = this.pinchState();
       this.updateCursor();
       return;
     }
     if (this.pointers.size > 2) return;
 
-    if (e.button !== 0 || this.panKey) {
+    const { tool } = this.settings;
+    if (e.button !== 0 || this.panKey || tool === "pan") {
       this.panning = p;
-      this.canvas.style.cursor = "grabbing";
       this.updateCursor();
       return;
     }
-    if (this.erodeLeft > 0) return;
-
     this.hover = e.pointerType === "touch" ? null : p;
-    const cell = this.toCell(p);
-    const { tool, size, strength } = this.settings;
-    if (tool === "stamp") {
-      if (!brushRect(cell.x, cell.y, size)) return;
-      this.pushUndo();
-      const rect = stamp(
-        this.terrain,
-        this.settings.stamp,
-        cell.x,
-        cell.y,
-        size,
-        strength,
-      );
-      if (rect) this.renderer.setHeight(this.terrain.h, rect);
-      this.hydroDirty = true;
-      this.hydroTime = 0;
-      this.requestFrame();
+    const at = this.view.toGrid(p);
+    if (tool === "measure") {
+      this.grabLine(p, at);
+      return;
+    }
+    if (this.job) return;
+    if (tool === "flatten" && e.altKey) {
+      if (at.x < 0 || at.y < 0 || at.x > N - 1 || at.y > N - 1) return;
+      const { h } = sampleGrid(this.terrain.h, at.x, at.y);
+      this.callbacks.onSettings({
+        level: Math.round((h - this.settings.sea) * METRES),
+      });
       return;
     }
 
-    this.pushUndo();
+    this.history.begin(this.terrain.h);
+    if (tool === "stamp") {
+      this.placement = {
+        seed: Math.floor(Math.random() * 1e9),
+        touched: null,
+      };
+      this.placeStamp(at);
+      return;
+    }
+    const { level, sea } = this.settings;
+    let brush = tool;
+    if (e.shiftKey) brush = "smooth";
+    else if (e.altKey && tool === "raise") brush = "lower";
+    else if (e.altKey && tool === "lower") brush = "raise";
     this.stroke = {
-      tool,
-      lastX: cell.x,
-      lastY: cell.y,
-      x: cell.x,
-      y: cell.y,
-      target: this.heightAt(cell.x, cell.y) ?? this.settings.sea,
+      tool: brush,
+      from: at,
+      path: [],
+      target:
+        level === null
+          ? sampleGrid(this.terrain.h, at.x, at.y).h
+          : Math.min(1, Math.max(0, sea + level / METRES)),
+      pressure: 1,
       time: performance.now() - 16,
+      touched: null,
     };
+    this.setPressure(e);
     this.requestFrame();
   };
+
+  private setPressure(e: PointerEvent) {
+    if (this.stroke && e.pointerType === "pen" && e.pressure > 0) {
+      this.stroke.pressure = e.pressure * 2;
+    }
+  }
+
+  /** Pick up an end of the measured line, or start a new one. */
+  private grabLine(p: Point, at: Point) {
+    const line = this.line;
+    if (line) {
+      const reach = (q: Point) => {
+        const s = this.toScreen(q);
+        return Math.hypot(s.x - p.x, s.y - p.y);
+      };
+      const da = reach(line.a);
+      const db = reach(line.b);
+      if (Math.min(da, db) < GRAB_PX) {
+        this.dragging = da < db ? "a" : "b";
+        return;
+      }
+    }
+    const start = onMap(at);
+    this.setLine({ a: start, b: start });
+    this.dragging = "b";
+  }
 
   private onPointerMove = (e: PointerEvent) => {
     const p = this.local(e);
     if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, p);
 
-    if (this.pinch && this.pointers.size >= 2) {
-      const [a, b] = [...this.pointers.values()];
-      const pinch = this.pinch;
-      const fit = Math.min(this.width, this.height);
-      const wanted =
-        (pinch.viewSize * Math.hypot(a.x - b.x, a.y - b.y)) / pinch.distance;
-      const size = Math.min(fit * 16, Math.max(fit * 0.4, wanted));
-      const k = size / pinch.viewSize;
-      const midX = (a.x + b.x) / 2;
-      const midY = (a.y + b.y) / 2;
-      this.view = {
-        x: midX - (pinch.midX - pinch.viewX) * k,
-        y: midY - (pinch.midY - pinch.viewY) * k,
-        size,
-      };
-      this.viewTouched = true;
-      this.requestFrame();
+    if (this.pinch) {
+      if (this.pointers.size < 2) return;
+      const next = this.pinchState();
+      this.view.pan(
+        next.mid.x - this.pinch.mid.x,
+        next.mid.y - this.pinch.mid.y,
+      );
+      this.view.zoomAt(next.mid, next.distance / this.pinch.distance);
+      this.pinch = next;
+      this.viewChanged();
       return;
     }
-
     if (this.panning) {
-      this.view.x += p.x - this.panning.x;
-      this.view.y += p.y - this.panning.y;
+      this.view.pan(p.x - this.panning.x, p.y - this.panning.y);
       this.panning = p;
-      this.viewTouched = true;
       this.requestFrame();
       return;
     }
@@ -652,46 +963,64 @@ export class Engine {
       this.hover = p;
       this.updateCursor();
     }
-    this.updateHover(p);
-    if (this.stroke) {
-      const cell = this.toCell(p);
-      this.stroke.x = cell.x;
-      this.stroke.y = cell.y;
+    this.updateHover();
+    if (this.dragging && this.line) {
+      const end = onMap(this.view.toGrid(p));
+      this.line = { ...this.line, [this.dragging]: end };
+      this.updateLine();
+      this.requestFrame();
+    } else if (this.placement) {
+      this.placeStamp(this.view.toGrid(p));
+    } else if (this.stroke) {
+      // Browsers merge moves between frames. Ask for all of them so fast
+      // curves aren't cut short.
+      const events = e.getCoalescedEvents?.() ?? [];
+      for (const move of events.length ? events : [e]) {
+        this.stroke.path.push(this.view.toGrid(this.local(move)));
+      }
+      this.setPressure(e);
     }
   };
 
   private onPointerUp = (e: PointerEvent) => {
     this.pointers.delete(e.pointerId);
     if (this.pinch) {
-      if (this.pointers.size < 2) this.pinch = null;
+      if (this.pointers.size === 0) this.pinch = null;
       return;
     }
-    if (this.panning) {
-      this.panning = null;
-      this.canvas.style.cursor = this.panKey ? "grab" : "";
-      this.updateCursor();
-      return;
-    }
-    if (this.stroke) {
-      this.stroke = null;
-      this.hydroDirty = true;
-      this.hydroTime = 0;
-      this.requestFrame();
-    }
+    this.panning = null;
+    this.dragging = null;
+    this.finishEdit();
+    this.updateCursor();
   };
 
   private onPointerLeave = () => {
     this.hover = null;
     this.updateCursor();
-    this.updateHover(null);
+    this.updateHover();
   };
 
   private onWheel = (e: WheelEvent) => {
     e.preventDefault();
-    const p = this.local(e);
+    // Some systems turn Shift + wheel into a sideways scroll.
+    const delta = e.deltaY || e.deltaX;
     // Pinch on a trackpad arrives as a wheel event with ctrlKey set and
     // small deltas, so it gets a higher rate.
     const rate = e.ctrlKey ? 0.012 : e.deltaMode === 1 ? 0.05 : 0.0018;
-    this.zoomAt(p.x, p.y, Math.exp(-e.deltaY * rate));
+    const factor = Math.exp(-delta * rate);
+    if (e.shiftKey) {
+      const size = this.settings.size * factor;
+      this.callbacks.onSettings({
+        size: Math.min(MAX_SIZE, Math.max(MIN_SIZE, size)),
+      });
+      return;
+    }
+    this.view.zoomAt(this.local(e), factor);
+    this.viewChanged();
   };
 }
+
+const onMap = (p: Point): Point => ({
+  x: Math.min(N - 1, Math.max(0, p.x)),
+  y: Math.min(N - 1, Math.max(0, p.y)),
+});

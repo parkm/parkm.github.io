@@ -1,56 +1,29 @@
-import { createNoise, fbm, ridged, smoothstep } from "./noise";
-
-/** Simulation grid size. Heights are floats in [0, 1]. */
-export const N = 512;
-
-/** Height span of the grid in metres, used for readouts and contour labels. */
-export const METRES = 5000;
+import { METRES, N, type Rect } from "./grid";
+import { createNoise, fbm, smoothstep } from "./noise";
 
 export interface Terrain {
   h: Float32Array;
-  /**
-   * Fixed ridged-noise field with mean 1. Raise and lower brushes multiply by
-   * it, so repeated strokes keep building the same ridges and gullies.
-   */
+  /** Ridged-noise field with mean 1 that the raise and lower brushes follow. */
   detail: Float32Array;
-}
-
-export interface Rect {
-  x0: number;
-  y0: number;
-  /** Exclusive. */
-  x1: number;
-  /** Exclusive. */
-  y1: number;
 }
 
 export type BrushTool = "raise" | "lower" | "flatten" | "smooth";
 export type StampKind = "peak" | "volcano" | "crater" | "mesa" | "basin";
-export type Preset = "island" | "archipelago" | "coast" | "highlands" | "blank";
 
-export function createTerrain(seed: number): Terrain {
-  return { h: new Float32Array(N * N), detail: buildDetail(seed) };
-}
-
-export function buildDetail(seed: number): Float32Array {
-  const main = createNoise(seed + 7);
-  const warp = createNoise(seed + 13);
-  const out = new Float32Array(N * N);
-  let sum = 0;
-  for (let y = 0; y < N; y++) {
-    for (let x = 0; x < N; x++) {
-      const u = (x / N) * 7;
-      const v = (y / N) * 7;
-      const wx = fbm(warp, u * 0.6 + 3.1, v * 0.6 + 8.4, 3) * 0.7;
-      const wy = fbm(warp, u * 0.6 + 11.9, v * 0.6 + 2.2, 3) * 0.7;
-      const d = ridged(main, u + wx, v + wy, 5);
-      out[y * N + x] = d;
-      sum += d;
-    }
-  }
-  const scale = (N * N) / sum;
-  for (let i = 0; i < out.length; i++) out[i] *= scale;
-  return out;
+export interface Dab {
+  x: number;
+  y: number;
+  radius: number;
+  /** 0..1, share of the radius that gets the full effect. */
+  hardness: number;
+  /**
+   * Height change at the centre for raise and lower, blend fraction for
+   * flatten and smooth.
+   */
+  amount: number;
+  roughness: number;
+  /** Height the flatten brush works toward. */
+  target: number;
 }
 
 export function brushRect(cx: number, cy: number, radius: number): Rect | null {
@@ -62,225 +35,154 @@ export function brushRect(cx: number, cy: number, radius: number): Rect | null {
   return { x0, y0, x1, y1 };
 }
 
-/** Soft brush falloff: 1 at the centre, 0 at the edge. `r2` is squared. */
-export function falloff(r2: number) {
+/** Brush falloff: 1 out to `hardness`, easing to 0 at the edge. */
+export function falloff(r2: number, hardness = 0) {
   if (r2 >= 1) return 0;
+  if (hardness > 0) {
+    const r = Math.sqrt(r2);
+    if (r <= hardness) return 1;
+    const e = (r - hardness) / (1 - hardness);
+    r2 = e * e;
+  }
   const t = 1 - r2;
   return t * t;
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
-let smoothScratch = new Float32Array(0);
+let scratch = new Float32Array(0);
 
-/**
- * Apply one brush dab centred on (cx, cy) in cell units.
- * `amount` is the height change at the brush centre for raise and lower, and
- * the blend fraction for flatten and smooth.
- */
-export function dab(
-  t: Terrain,
-  tool: BrushTool,
-  cx: number,
-  cy: number,
-  radius: number,
-  amount: number,
-  roughness: number,
-  target: number,
-): Rect | null {
-  const rect = brushRect(cx, cy, radius);
+export function dab(t: Terrain, tool: BrushTool, d: Dab): Rect | null {
+  const rect = brushRect(d.x, d.y, d.radius);
   if (!rect) return null;
-  const { h, detail } = t;
-  const { x0, y0, x1, y1 } = rect;
-  const inv = 1 / (radius * radius);
-
   if (tool === "smooth") {
-    // Blur from a copy so the result doesn't depend on scan order.
-    const w = x1 - x0;
-    const rows = y1 - y0;
-    if (smoothScratch.length < w * rows) {
-      smoothScratch = new Float32Array(w * rows);
-    }
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
-        smoothScratch[(y - y0) * w + (x - x0)] = h[y * N + x];
-      }
-    }
-    const at = (x: number, y: number) => {
-      const xx = x < x0 ? x0 : x >= x1 ? x1 - 1 : x;
-      const yy = y < y0 ? y0 : y >= y1 ? y1 - 1 : y;
-      return smoothScratch[(yy - y0) * w + (xx - x0)];
-    };
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
-        const dx = x - cx;
-        const dy = y - cy;
-        const f = falloff((dx * dx + dy * dy) * inv);
-        if (f === 0) continue;
-        const avg =
-          (at(x - 1, y) +
-            at(x + 1, y) +
-            at(x, y - 1) +
-            at(x, y + 1) +
-            (at(x - 1, y - 1) +
-              at(x + 1, y - 1) +
-              at(x - 1, y + 1) +
-              at(x + 1, y + 1)) *
-              0.7) /
-          6.8;
-        const i = y * N + x;
-        h[i] += (avg - h[i]) * Math.min(1, amount * f);
-      }
-    }
+    smooth(t.h, rect, d);
     return rect;
   }
-
-  for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) {
-      const dx = x - cx;
-      const dy = y - cy;
-      const f = falloff((dx * dx + dy * dy) * inv);
+  const { h, detail } = t;
+  const inv = 1 / (d.radius * d.radius);
+  for (let y = rect.y0; y < rect.y1; y++) {
+    for (let x = rect.x0; x < rect.x1; x++) {
+      const dx = x - d.x;
+      const dy = y - d.y;
+      const f = falloff((dx * dx + dy * dy) * inv, d.hardness);
       if (f === 0) continue;
       const i = y * N + x;
       if (tool === "flatten") {
-        h[i] += (target - h[i]) * Math.min(1, amount * f);
+        h[i] += (d.target - h[i]) * Math.min(1, d.amount * f);
       } else {
-        const shaped = 1 + (detail[i] - 1) * roughness;
-        const delta = amount * f * shaped;
-        h[i] = clamp01(tool === "raise" ? h[i] + delta : h[i] - delta);
+        const change = d.amount * f * (1 + (detail[i] - 1) * d.roughness);
+        h[i] = clamp01(tool === "raise" ? h[i] + change : h[i] - change);
       }
     }
   }
   return rect;
 }
 
-/** Drop a landform centred on (cx, cy). Height scales with the radius. */
+function smooth(h: Float32Array, rect: Rect, d: Dab) {
+  const { x0, y0, x1, y1 } = rect;
+  // Blur from a copy so the result doesn't depend on scan order.
+  const w = x1 - x0;
+  const rows = y1 - y0;
+  if (scratch.length < w * rows) scratch = new Float32Array(w * rows);
+  for (let y = 0; y < rows; y++) {
+    const src = (y0 + y) * N + x0;
+    scratch.set(h.subarray(src, src + w), y * w);
+  }
+  const at = (x: number, y: number) =>
+    scratch[
+      (y < 0 ? 0 : y >= rows ? rows - 1 : y) * w +
+        (x < 0 ? 0 : x >= w ? w - 1 : x)
+    ];
+  const ring = (x: number, y: number, s: number) =>
+    (at(x - s, y) +
+      at(x + s, y) +
+      at(x, y - s) +
+      at(x, y + s) +
+      (at(x - s, y - s) +
+        at(x + s, y - s) +
+        at(x - s, y + s) +
+        at(x + s, y + s)) *
+        0.7) /
+    6.8;
+  // Big brushes also average over a wider ring, so they level big shapes.
+  const reach = Math.max(2, Math.round(d.radius / 24));
+  const inv = 1 / (d.radius * d.radius);
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = x0 + x - d.x;
+      const dy = y0 + y - d.y;
+      const f = falloff((dx * dx + dy * dy) * inv, d.hardness);
+      if (f === 0) continue;
+      const avg = (ring(x, y, 1) + ring(x, y, reach)) / 2;
+      const i = (y0 + y) * N + x0 + x;
+      h[i] += (avg - h[i]) * Math.min(1, d.amount * f);
+    }
+  }
+}
+
+/**
+ * Drop a landform centred on (cx, cy). `metres` is the height of its summit
+ * or rim above the ground, or the depth for craters and basins.
+ */
 export function stamp(
   t: Terrain,
   kind: StampKind,
   cx: number,
   cy: number,
   radius: number,
-  strength: number,
+  metres: number,
+  seed: number,
 ): Rect | null {
   const rect = brushRect(cx, cy, radius);
   if (!rect) return null;
   const { h, detail } = t;
-  const { x0, y0, x1, y1 } = rect;
-  const noise = createNoise(Math.round(cx * 131 + cy * 977));
-  const size = (radius / N) * (0.4 + strength * 1.2);
-  const ci =
-    Math.min(N - 1, Math.max(0, Math.round(cy))) * N +
-    Math.min(N - 1, Math.max(0, Math.round(cx)));
-  const centre = h[ci];
+  const noise = createNoise(seed);
+  const size = metres / METRES;
+  const clampCell = (v: number) => Math.min(N - 1, Math.max(0, Math.round(v)));
+  const centre = h[clampCell(cy) * N + clampCell(cx)];
+  const rc = 0.13;
+  const cone = (q: number) => Math.max(0, Math.exp(-3.4 * q) - 0.0334);
 
-  for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) {
+  for (let y = rect.y0; y < rect.y1; y++) {
+    for (let x = rect.x0; x < rect.x1; x++) {
       const dx = (x - cx) / radius;
       const dy = (y - cy) / radius;
+      const dist = Math.hypot(dx, dy);
+      if (dist >= 1) continue;
       // Warp the radius so outlines aren't perfect circles.
-      const wobble = fbm(noise, dx * 2.2 + 40, dy * 2.2 + 40, 3);
-      const r = Math.hypot(dx, dy) * (1 + wobble * 0.22);
-      if (r >= 1.25) continue;
+      const r = dist * (1 + fbm(noise, dx * 2.2 + 40, dy * 2.2 + 40, 3) * 0.22);
       const i = y * N + x;
-      const edge = 1 - smoothstep(0.85, 1, Math.hypot(dx, dy));
+      const edge = 1 - smoothstep(0.85, 1, dist);
       let v = h[i];
 
       if (kind === "peak") {
-        const p = Math.max(0, Math.exp(-r * r * 4.5) - 0.011);
-        v += size * 2.4 * p * (0.45 + 0.55 * detail[i]) * edge;
+        const p = Math.max(0, Math.exp(-r * r * 4.5) - 0.011) / 0.989;
+        // Texture the flanks but leave the summit at the requested height.
+        const rough = smoothstep(0, 0.3, r) * 0.55;
+        v += size * Math.min(1, p * (1 + (detail[i] - 1) * rough)) * edge;
       } else if (kind === "volcano") {
-        const cone = (q: number) =>
-          Math.max(0, (Math.exp(-3.4 * q) - 0.0334) / 0.9666);
-        const rc = 0.13;
-        let p = cone(Math.max(r, rc));
-        if (r < rc) p -= cone(rc) * 0.3 * (1 - (r / rc) * (r / rc));
-        v += size * 2.6 * p * (0.9 + 0.1 * detail[i]) * edge;
+        let p = cone(Math.max(r, rc)) / cone(rc);
+        if (r < rc) p -= 0.3 * (1 - (r / rc) * (r / rc));
+        v +=
+          size *
+          p *
+          (1 + (detail[i] - 1) * 0.1 * smoothstep(rc, 0.4, r)) *
+          edge;
       } else if (kind === "crater") {
         const q = r / 0.78;
         const bowl = q < 1 ? -(1 - q * q) : 0;
         const rim = 0.42 * Math.exp(-(((r - 0.84) / 0.14) ** 2));
-        v += size * 0.9 * (bowl + rim) * edge;
+        v += size * (bowl + rim) * edge;
       } else if (kind === "mesa") {
-        const top = centre + size * 0.9 + (detail[i] - 1) * 0.004;
-        const m = 1 - smoothstep(0.7, 0.86, r);
-        v += (Math.max(v, top) - v) * m;
+        const top = centre + size;
+        v += (Math.max(v, top) - v) * (1 - smoothstep(0.7, 0.86, r)) * edge;
       } else {
         const q = Math.min(1, r);
-        const p = (1 - q * q) * (1 - q * q);
-        v -= size * 0.9 * p;
+        v -= size * (1 - q * q) * (1 - q * q) * edge;
       }
       h[i] = clamp01(v);
     }
   }
   return rect;
-}
-
-/** Fill the grid with a starting landscape. Erosion is run separately. */
-export function generate(
-  t: Terrain,
-  preset: Preset,
-  seed: number,
-  sea: number,
-) {
-  const { h } = t;
-  if (preset === "blank") {
-    h.fill(Math.max(0, sea - 0.08));
-    return;
-  }
-  const n1 = createNoise(seed);
-  const n2 = createNoise(seed + 101);
-  const n3 = createNoise(seed + 202);
-  const freq = preset === "archipelago" ? 3.4 : 2.4;
-
-  for (let y = 0; y < N; y++) {
-    for (let x = 0; x < N; x++) {
-      const u = x / N;
-      const v = y / N;
-      // Domain warping bends the noise so coasts and ranges meander.
-      const wx = fbm(n2, u * 2.2 + 5.2, v * 2.2 + 1.3, 3);
-      const wy = fbm(n2, u * 2.2 + 9.7, v * 2.2 + 4.1, 3);
-      const uu = u + wx * 0.12;
-      const vv = v + wy * 0.12;
-      const cont = fbm(n1, uu * freq, vv * freq, 5);
-      const d = Math.hypot(uu - 0.5, vv - 0.5) * 2;
-
-      // Signed "landness": above zero is land, below is sea floor.
-      let land: number;
-      if (preset === "island") {
-        land = 0.5 - d * d * 1.1 + cont * 0.5;
-      } else if (preset === "archipelago") {
-        land = cont * 1.1 - 0.1 - d * d * d * d * 0.5;
-      } else if (preset === "coast") {
-        land = (uu - 0.4) * 1.5 + cont * 0.6;
-      } else {
-        land = 0.3 + cont * 0.45;
-      }
-
-      let value: number;
-      if (land > 0) {
-        // Mountains only rise inland, and only where the range mask allows.
-        const range = smoothstep(
-          -0.2,
-          0.3,
-          fbm(n3, uu * 1.8 + 3.3, vv * 1.8 + 7.7, 3) +
-            (preset === "highlands" ? 0.2 : 0),
-        );
-        const mu = u + wx * 0.04;
-        const mv = v + wy * 0.04;
-        const crest = ridged(n1, mu * 5 + 13, mv * 5 + 7, 6);
-        const hills = fbm(n3, u * 11 + 1.7, v * 11 + 4.9, 4);
-        const inland = smoothstep(0.02, 0.4, land);
-        value =
-          sea +
-          0.004 +
-          land * 0.16 +
-          inland * range * crest * 0.6 +
-          smoothstep(0, 0.12, land) * (hills * 0.5 + 0.5) * 0.05;
-      } else {
-        value = sea + land * 0.45;
-      }
-      h[y * N + x] = clamp01(value);
-    }
-  }
 }
